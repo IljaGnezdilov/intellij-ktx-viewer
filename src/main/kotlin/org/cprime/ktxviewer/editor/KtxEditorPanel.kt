@@ -138,7 +138,7 @@ class KtxEditorPanel(
                 return this
             }
         }
-        channelCombo.addActionListener { if (!updatingUi) showCurrent() }
+        channelCombo.addActionListener { if (!updatingUi) showCurrent(keepZoom = true) }
         left.add(channelCombo)
 
         val right = JPanel(FlowLayout(FlowLayout.RIGHT, 4, 0))
@@ -357,8 +357,9 @@ class KtxEditorPanel(
         val slice = slice()
         val cached = cache[key(level, layer, face, slice)]
         if (cached != null) {
+            val sameSize = current?.width == cached.width && current?.height == cached.height
             current = cached
-            showCurrent()
+            showCurrent(keepZoom = sameSize)
             updateStatusForImage(cached)
             return
         }
@@ -393,11 +394,15 @@ class KtxEditorPanel(
         }.queue()
     }
 
-    private fun showCurrent() {
+    private fun showCurrent(keepZoom: Boolean = false) {
         val image = current ?: return
         val view = channelCombo.selectedItem as? ChannelView ?: ChannelView.RGB
         val buffered = ChannelRender.render(image.pixels, image.width, image.height, view)
-        canvas.showImage(buffered, image.pixels, currentScale)
+        if (keepZoom) {
+            canvas.replaceImage(buffered, image.pixels)
+        } else {
+            canvas.showImage(buffered, image.pixels, currentScale)
+        }
         currentScale = null
     }
 

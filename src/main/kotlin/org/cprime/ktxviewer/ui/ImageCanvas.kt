@@ -288,6 +288,20 @@ class ImageCanvas : JComponent() {
     private var pendingScale: Double? = null
     private var fitPending = false
 
+    /**
+     * Replaces the pixels without touching the zoom or the pan, for channel switches and other
+     * changes that keep the same level on screen.
+     */
+    fun replaceImage(image: BufferedImage, pixels: IntArray) {
+        if (this.image == null || this.image!!.width != image.width || this.image!!.height != image.height) {
+            showImage(image, pixels, null)
+            return
+        }
+        this.image = image
+        this.pixels = pixels
+        repaint()
+    }
+
     private fun applyPending() {
         if (image == null) return
         if (fitPending) {
