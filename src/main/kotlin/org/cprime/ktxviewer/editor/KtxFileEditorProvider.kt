@@ -6,15 +6,18 @@ import com.intellij.openapi.fileEditor.FileEditorProvider
 import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.VirtualFile
+import org.cprime.ktxviewer.KtxFileType
 
 /**
- * Claims `.ktx` and `.ktx2` files without registering a competing
- * [com.intellij.openapi.fileTypes.FileType], so other texture plugins are not disturbed.
+ * Claims `.ktx` and `.ktx2` files for the texture viewer. The extension itself is registered by
+ * [org.cprime.ktxviewer.KtxFileType]; the editor stays extension based so that, if another plugin
+ * wins the file type association, the viewer is still reachable through "Open In".
  */
 class KtxFileEditorProvider : FileEditorProvider, DumbAware {
 
     override fun accept(project: Project, file: VirtualFile): Boolean =
-        !file.isDirectory && isTextureExtension(file.extension)
+        !file.isDirectory &&
+            (file.fileType === KtxFileType.INSTANCE || isTextureExtension(file.extension))
 
     override fun createEditor(project: Project, file: VirtualFile): FileEditor = KtxFileEditor(project, file)
 

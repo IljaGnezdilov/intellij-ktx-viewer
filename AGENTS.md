@@ -29,8 +29,11 @@ artifact serves IntelliJ IDEA 2025.2+ (`since-build=252`), i.e. 2025.2 through 2
   the pixel-exact comparison against the reference output.
 - No native libraries and no downloaded tools. Zstandard is decoded by the bundled pure Java
   `aircompressor`; do not replace it with a JNI/CLI dependency.
-- Do not register a `FileType` for `.ktx`/`.ktx2`: the editor provider claims the extension so
-  other texture plugins are not disturbed.
+- Do not register a **text/language** `FileType` for `.ktx`/`.ktx2`: the file type in `plugin.xml`
+  points at `KtxFileType`, which is binary and read-only on purpose, so textures are never indexed,
+  never opened as text and never treated as source. Keep `isBinary()`/`isReadOnly()` true; the
+  extension registration is also what stops the Project view's "Open" action from showing the
+  "Register New File Type Association" dialog (`FileTypeChooser`) before an editor is picked.
 
 ## Environment
 
@@ -184,6 +187,9 @@ Only when explicitly asked to release:
 - Non-sRGB `interpolate` must use `(low << 8) | low`, sRGB `| 0x80`.
 - Keep `TextureDecoder` creating one decoder per strip: the decoders hold scratch arrays and
   reusing an instance across threads corrupts output (`ArrayIndexOutOfBoundsException`).
-- `MediaType`/`FileType` must not be registered for the extensions.
+- The `ktx-viewer` editor is registered for the `KTX Texture` file type and still checks the
+  extension in `accept()`, so another plugin that wins the extension association does not hide the
+  viewer. Never turn `KtxFileType` into a text type: that would index textures and offer the text
+  editor as the default.
 - Git normalizes line endings via `.gitattributes`; the working tree may show CRLF. Do not
   reformat files just to change line endings.

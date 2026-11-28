@@ -1,10 +1,12 @@
 package org.cprime.ktxviewer.editor
 
 import com.intellij.openapi.fileEditor.FileEditorProvider
+import com.intellij.openapi.fileTypes.FileTypeManager
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.testFramework.PlatformTestUtil
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
+import org.cprime.ktxviewer.KtxFileType
 import org.cprime.ktxviewer.TestTextures
 import org.cprime.ktxviewer.decode.DecodedImage
 import java.io.File
@@ -38,6 +40,22 @@ class KtxEditorProviderTest : BasePlatformTestCase() {
         assertFalse("png is rejected", provider.accept(project, addFile("c.png", ByteArray(8))))
         assertFalse("backup file is rejected", provider.accept(project, addFile("d.ktx.bak", ByteArray(8))))
         assertEquals("ktx-viewer", provider.getEditorTypeId())
+    }
+
+    fun testFileTypeIsRegisteredForBothExtensions() {
+        val ktx = addFile("one.ktx", TestTextures.rgba8(2, 2, IntArray(4) { -1 }))
+        val ktx2 = addFile("two.ktx2", TestTextures.rgba8(2, 2, IntArray(4) { -1 }))
+
+        // The platform's "Open" action resolves the file type before it looks for editors and shows
+        // the "register a file type" dialog when this is UnknownFileType. This assertion is the
+        // regression guard for that dialog.
+        assertEquals(KtxFileType.INSTANCE, FileTypeManager.getInstance().getFileTypeByFile(ktx))
+        assertEquals(KtxFileType.INSTANCE, FileTypeManager.getInstance().getFileTypeByFile(ktx2))
+        assertTrue("textures must stay out of indexing", KtxFileType.INSTANCE.isBinary)
+        assertTrue("textures must stay read-only", KtxFileType.INSTANCE.isReadOnly)
+        val icon = KtxFileType.INSTANCE.icon
+        assertEquals(16, icon.iconWidth)
+        assertEquals(16, icon.iconHeight)
     }
 
     fun testEditorDecodesTextureInBackground() {

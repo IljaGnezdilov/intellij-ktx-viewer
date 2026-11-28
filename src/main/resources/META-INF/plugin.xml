@@ -16,7 +16,17 @@
     <depends>com.intellij.modules.platform</depends>
 
     <extensions defaultExtensionNs="com.intellij">
+        <!--
+            Registering the extension is what lets the "Open" action of the Project view pick an
+            editor without asking to register a file type. The type is binary and read-only, so
+            textures are excluded from indexing and from the text editor.
+        -->
+        <fileType name="KTX Texture"
+                  implementationClass="org.cprime.ktxviewer.KtxFileType"
+                  fieldName="INSTANCE"
+                  extensions="ktx;ktx2"/>
         <fileEditorProvider id="ktx-viewer"
+                            fileType="KTX Texture"
                             implementation="org.cprime.ktxviewer.editor.KtxFileEditorProvider"/>
     </extensions>
 </idea-plugin>

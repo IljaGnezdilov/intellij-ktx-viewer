@@ -12,6 +12,10 @@ decoded by pure Kotlin/Java code: no native libraries, no separate tool installa
 
 The plugin only reads textures and never modifies them.
 
+`.ktx` and `.ktx2` are registered as a read-only **binary** file type: textures stay out of
+indexing and out of the text editor, and a double click in the Project view opens the viewer
+directly (no "register this file type" dialog).
+
 ## Installation
 
 **Manually** (archive from [Releases](https://github.com/IljaGnezdilov/intellij-ktx-viewer/releases)):

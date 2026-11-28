@@ -12,7 +12,7 @@ plugins {
 }
 
 group = "org.cprime"
-version = "0.1.0"
+version = "0.1.1"
 
 /**
  * IDE used to compile against. The release artifact is built against the oldest supported
@@ -113,8 +113,12 @@ intellijPlatform {
 
         changeNotes = """
             <ul>
-              <li>Initial release: KTX/KTX2 viewer with UASTC, ASTC, ETC1/ETC2 and uncompressed
-              decoders, mip/layer/face navigation, channel isolation, metadata panel and PNG export.</li>
+              <li>0.1.1: <code>.ktx</code>/<code>.ktx2</code> are registered as a read-only binary file
+              type, so textures open in the viewer straight from the Project view instead of asking
+              to associate the extension with a file type.</li>
+              <li>0.1.0: initial release - KTX/KTX2 viewer with UASTC, ASTC, ETC1/ETC2 and uncompressed
+              decoders, ZLIB/Zstandard supercompression, mip/layer/face navigation, channel isolation,
+              metadata panel and PNG export.</li>
             </ul>
         """.trimIndent()
 
