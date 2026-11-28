@@ -1,5 +1,6 @@
 package org.cprime.ktxviewer
 
+import io.airlift.compress.zstd.ZstdCompressor
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -75,6 +76,57 @@ object TestTextures {
         buffer.putLong(high)
         return buffer.array()
     }
+
+    /**
+     * A minimal KTX2 file with 8-bit RGBA texels and Zstandard supercompression. The data format
+     * descriptor is omitted (`dfdByteOffset = 0`): the viewer takes the format from `vkFormat`.
+     */
+    fun zstdKtx2(width: Int, height: Int, pixels: IntArray, vkFormat: Int = 37): ByteArray {
+        require(pixels.size == width * height)
+        val raw = ByteBuffer.allocate(pixels.size * 4).order(ByteOrder.LITTLE_ENDIAN)
+        for (argb in pixels) {
+            raw.put(((argb ushr 16) and 0xFF).toByte())
+            raw.put(((argb ushr 8) and 0xFF).toByte())
+            raw.put((argb and 0xFF).toByte())
+            raw.put(((argb ushr 24) and 0xFF).toByte())
+        }
+        val source = raw.array()
+        val compressor = ZstdCompressor()
+        val compressed = ByteArray(compressor.maxCompressedLength(source.size))
+        val compressedSize = compressor.compress(source, 0, source.size, compressed, 0, compressed.size)
+
+        val payloadOffset = KTX2_HEADER_BYTES + KTX2_LEVEL_ENTRY_BYTES
+        val file = ByteBuffer.allocate(payloadOffset + compressedSize).order(ByteOrder.LITTLE_ENDIAN)
+        file.put(KTX2_ID)
+        file.putInt(vkFormat)          // VK_FORMAT_R8G8B8A8_UNORM
+        file.putInt(1)                 // typeSize
+        file.putInt(width)
+        file.putInt(height)
+        file.putInt(0)                 // pixelDepth
+        file.putInt(0)                 // layerCount
+        file.putInt(1)                 // faceCount
+        file.putInt(1)                 // levelCount
+        file.putInt(2)                 // supercompressionScheme: Zstandard
+        file.putInt(0)                 // dfdByteOffset
+        file.putInt(0)                 // dfdByteLength
+        file.putInt(0)                 // kvdByteOffset
+        file.putInt(0)                 // kvdByteLength
+        file.putLong(0)                // sgdByteOffset
+        file.putLong(0)                // sgdByteLength
+        file.putLong(payloadOffset.toLong())
+        file.putLong(compressedSize.toLong())
+        file.putLong(source.size.toLong())
+        file.put(compressed, 0, compressedSize)
+        return file.array()
+    }
+
+    private const val KTX2_HEADER_BYTES = 80
+    private const val KTX2_LEVEL_ENTRY_BYTES = 24
+
+    private val KTX2_ID = byteArrayOf(
+        0xAB.toByte(), 0x4B, 0x54, 0x58, 0x20, 0x32, 0x30,
+        0xBB.toByte(), 0x0D, 0x0A, 0x1A, 0x0A,
+    )
 
     private fun ktx1(
         glType: Int,

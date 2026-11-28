@@ -165,6 +165,11 @@ class KtxTexture internal constructor(
         }
         val out = ByteArray(capacity)
         try {
+            // A ZstdDecompressor owns a single stateful frame decoder (working buffers, FSE tables,
+            // recent offsets), so it must not be shared between threads: the diff view decodes the
+            // two sides of a comparison in parallel and a shared instance fails with
+            // "Bit stream is not fully consumed". One instance per level is cheap.
+            val zstd = ZstdDecompressor()
             val written = zstd.decompress(source, 0, source.size, out, 0, out.size)
             if (written == 0) throw KtxFormatException("Empty ZSTD payload")
             return if (written == out.size) out else out.copyOf(written)
@@ -175,9 +180,6 @@ class KtxTexture internal constructor(
 
     companion object {
         private const val CACHE_BUDGET = 96L * 1024 * 1024
-
-        /** Zstandard decompression is thread safe in aircompressor, so one instance is enough. */
-        private val zstd = ZstdDecompressor()
 
         private val KTX1_ID = byteArrayOf(
             0xAB.toByte(), 0x4B, 0x54, 0x58, 0x20, 0x31, 0x31,

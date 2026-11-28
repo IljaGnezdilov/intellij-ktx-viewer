@@ -187,6 +187,10 @@ Only when explicitly asked to release:
 - Non-sRGB `interpolate` must use `(low << 8) | low`, sRGB `| 0x80`.
 - Keep `TextureDecoder` creating one decoder per strip: the decoders hold scratch arrays and
   reusing an instance across threads corrupts output (`ArrayIndexOutOfBoundsException`).
+- `ZstdDecompressor` is **stateful** (one frame decoder with literals/offset/FSE state). Never
+  share an instance between threads: the diff view decodes both sides in parallel and a shared
+  instance fails with `MalformedInputException: Bit stream is not fully consumed`. Create one per
+  level; `ZstdTextureTest` guards this with a concurrent decode test.
 - The `ktx-viewer` editor is registered for the `KTX Texture` file type and still checks the
   extension in `accept()`, so another plugin that wins the extension association does not hide the
   viewer. Never turn `KtxFileType` into a text type: that would index textures and offer the text

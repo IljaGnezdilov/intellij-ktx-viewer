@@ -12,7 +12,7 @@ plugins {
 }
 
 group = "org.cprime"
-version = "0.1.1"
+version = "0.1.2"
 
 /**
  * IDE used to compile against. The release artifact is built against the oldest supported
@@ -113,6 +113,9 @@ intellijPlatform {
 
         changeNotes = """
             <ul>
+              <li>0.1.2: fixed a race in Zstandard decompression. The diff view decodes the two sides
+              of a comparison in parallel, and the shared decompressor made one of them fail with
+              "Invalid ZSTD payload: Bit stream is not fully consumed".</li>
               <li>0.1.1: <code>.ktx</code>/<code>.ktx2</code> are registered as a read-only binary file
               type, so textures open in the viewer straight from the Project view instead of asking
               to associate the extension with a file type.</li>
