@@ -26,6 +26,15 @@ directly (no "register this file type" dialog).
 
 The same archive works on IntelliJ IDEA 2025.2 through 2026.3 and newer.
 
+### If a texture does not open
+
+`.ktx` and `.ktx2` are registered by the plugin as the **KTX Texture** file type. If a pattern was
+once removed in **Settings → Editor → File Types**, the IDE records an *approved removal* and keeps
+ignoring the plugin's mapping, so the extension ends up with no file type and the viewer is never
+picked. Close the IDE, delete the `<removed_mapping ext="ktx" …/>` and
+`<removed_mapping ext="ktx2" …/>` lines from `<IDE config>/options/filetypes.xml`, and start the
+IDE again.
+
 License — [MIT](LICENSE), third-party libraries — [THIRD-PARTY.md](THIRD-PARTY.md).
 
 ## What it shows
