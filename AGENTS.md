@@ -1,0 +1,176 @@
+# AGENTS.md
+
+Working notes for AI coding agents. User-facing documentation lives in [README.md](README.md)
+(English, canonical) and [README.ru.md](README.ru.md) (translation); this file covers how to
+build, change and ship the plugin without breaking it.
+
+## Project
+
+IntelliJ IDEA plugin **KTX Viewer** (`org.cprime.ktxviewer`, group `org.cprime`): a read-only
+viewer for Khronos texture containers — `.ktx` (KTX1) and `.ktx2` (KTX2) — that decodes ASTC,
+Basis Universal UASTC, ETC1/ETC2 and uncompressed payloads to RGBA in pure Kotlin/Java. One
+artifact serves IntelliJ IDEA 2025.2+ (`since-build=252`), i.e. 2025.2 through 2026.3 and newer.
+
+## Non-negotiable constraints
+
+- The plugin is **read-only**. Never add code that writes or modifies textures.
+- **No internal platform API.** `verifyPlugin` fails on `INTERNAL_API_USAGES` and the
+  Marketplace review rejects such builds.
+- Do not rename the plugin id, the `org.cprime.ktxviewer` package or the vendor metadata.
+- Releases must stay compatible with **build 252**: compile against the 2025.2 IDE.
+- **Bytecode target is Java 21, never 25.** 2025.2–2026.1 run on JBR 21; Java 25 classes fail
+  there with `UnsupportedClassVersionError` before any plugin code runs. JDK 25 is only the
+  compiler (`jvmToolchain(25)` + `jvmTarget = JVM_21`). Do not drop 2025.2 from the Verifier
+  matrix.
+- **Kotlin API level is pinned to 2.1** (`apiVersion`/`languageVersion`): 2025.2 bundles
+  stdlib 2.1.20 and the stdlib is not packaged with the plugin.
+- Decoders must keep **integer arithmetic end to end**. They are ports of reference decoders
+  (see [THIRD-PARTY.md](THIRD-PARTY.md)); any "simplification" that changes rounding will break
+  the pixel-exact comparison against the reference output.
+- No native libraries and no downloaded tools. Zstandard is decoded by the bundled pure Java
+  `aircompressor`; do not replace it with a JNI/CLI dependency.
+- Do not register a `FileType` for `.ktx`/`.ktx2`: the editor provider claims the extension so
+  other texture plugins are not disturbed.
+
+## Environment
+
+- Windows, PowerShell; invoke `.\gradlew.bat`.
+- JDK 25 (`jvmToolchain(25)`) compiling to Java 21 bytecode; Gradle wrapper 9.4.1;
+  IntelliJ Platform Gradle Plugin 2.20.1; Kotlin 2.4.21 (language/API 2.1);
+  `io.airlift:aircompressor:2.0.3`.
+- By default the build targets the **downloaded 2025.2** (build 252) distribution, so the
+  artifact is binary compatible with every supported IDE. `-PtargetIde=local` switches to the
+  locally installed IDE behind `-PidePath` (default
+  `D:/Program Files/JetBrains/Toolbox2/IntelliJ IDEA Community Edition`) for the dev loop.
+- IntelliJ IDEA Community is not published after 2025.2: for newer releases the build and the
+  Verifier use the unified `IntelliJPlatformType.IntellijIdea` product
+  (`communityAvailable(...)` in `build.gradle.kts` picks the right one).
+
+## Commands
+
+| Task | Command |
+| --- | --- |
+| Compile | `.\gradlew.bat compileKotlin` |
+| All tests | `.\gradlew.bat test` |
+| One test | `.\gradlew.bat test --tests "org.cprime.ktxviewer.decode.SyntheticTextureTest"` |
+| Real-asset PSNR check | `.\gradlew.bat test --tests "*SampleOracleTest" "-Dktx.samples=E:/path/to/textures"` |
+| Release build (2025.2, default) | `.\gradlew.bat clean build buildPlugin` |
+| Dev build against the local IDE | `.\gradlew.bat -PtargetIde=local buildPlugin` |
+| Plugin Verifier (2025.2, 2026.2, 2026.3) | `.\gradlew.bat verifyPlugin` |
+| Metadata/structure checks | `.\gradlew.bat verifyPluginStructure verifyPluginProjectConfiguration` |
+| Sandbox with a texture | `.\gradlew.bat runIde -Psample=path/to/texture.ktx2` |
+
+Quote paths in PowerShell: `-Dktx.samples=...` and `-Dktx.file=...` must be quoted as a whole
+argument, otherwise PowerShell splits the argument at `=`. The first build against 2025.2
+downloads that distribution (~1.3 GB); the Verifier downloads 2026.2 and 2026.3 as well.
+Artifact: `build/distributions/ktx-viewer-<version>.zip`.
+
+## Source map
+
+```
+parse/   KtxReader       KTX1/KTX2 header, level index, DFD, key/value data, lazy level
+                         payloads (ZLIB via java.util.zip, Zstandard via aircompressor),
+                         LRU cache of inflated levels
+         TextureFormat   Vulkan/OpenGL format -> codec, block geometry, channel layout,
+                         punch-through alpha flag
+         Dfd, Kvd, VkFormatNames, GlFormatNames
+decode/  TextureDecoder  dispatch + parallel strip decoding (one decoder instance per strip;
+                         decoders keep mutable state and are not thread safe)
+         AstcDecoder     ASTC LDR port of android_astc_decomp.cpp
+         UastcDecoder    UASTC 4x4 LDR, port of basisu_transcoder's unpack_uastc
+         EtcDecoder      ETC1/ETC2/EAC, port of ETCPACK
+         AstcCommon      BISE tables, partition patterns, interpolation
+         AstcSequenceTables  generated trits/quints tables
+         UncompressedDecoder, DecodedImage
+ui/      ImageCanvas     zoom/pan/checkerboard/pixel hover/offscreen renderable
+         ChannelRender    RGB/R/G/B/A views
+         KtxInfoPanel     metadata panel
+editor/  KtxFileEditorProvider / KtxFileEditor / KtxEditorPanel / KtxEditorState
+KtxViewerBundle (messages + _ru bundle)
+```
+
+## Decoder notes (hard-won)
+
+- ASTC colours are interpolated in 16 bits: `c0 = (e0 << 8) | e0` (or `| 0x80` for sRGB), then
+  `(c0*(64-w) + c1*w + 32) / 64`, then `>> 8`. An 8-bit lerp differs by ±1 on many texels.
+- Endpoint unquantization (`unquantizeEndpoints`) is indexed by
+  `rangeCase = numBits*2 - (trit ? 2 : 1)` and uses `Ca = {204,113,93,54,44,26,22,13,11,6,5}`
+  with the bit patterns `000000000`, `000000000`, `b000b0bb0`, `b0000bb00`, `cb000cbcb`,
+  `cb0000cbc`, `dcb000dcb`, `dcb0000dc`, `edcb000ed`, `edcb0000e`, `fedcb000f`. An off-by-one
+  in that table silently corrupts roughly half of the blocks.
+- `bitTransferSigned` puts the **base** into the second argument: the base is
+  `(v0 >> 1) | (v1 & 0x80)` and the offset is `signExtend6(v1 >> 1)`. Swapping the two values of
+  the pair breaks CEM 5/9/13 blocks only.
+- Trit/quint integer sequences are one continuous bit stream per sequence: reset the stream once
+  per sequence, not once per 5/3-value block.
+- Partition patterns double the texel coordinates only when `blockWidth*blockHeight < 31`.
+- UASTC weight/endpoint bit streams are LSB-first over the 128-bit block; the weight stream is
+  read backwards from bit 127.
+- ETC pixel index bits are always at `x*4 + y` / `16 + x*4 + y`; the `unscramble = {2,3,1,0}`
+  permutation applies only to ETC1/differential blocks.
+
+## Version and metadata
+
+`version = "0.1.0"` in `build.gradle.kts` is the **only** place with the version. Everything
+else derives from it:
+
+- `patchPluginXml` injects `<version>`, `<description>`, `<change-notes>`, vendor and
+  `since-build` into the packaged `plugin.xml`; `src/main/resources/META-INF/plugin.xml` has no
+  `<version>` element on purpose;
+- the artifact name comes from the Gradle project version;
+- `install-plugin.ps1` picks the newest `build/distributions/ktx-viewer-*.zip` when `-Zip` is
+  not given;
+- both READMEs use the `<version>` placeholder.
+
+When releasing: bump the one line, update `changeNotes` in `build.gradle.kts` (Marketplace shows
+it), and leave `plugin.xml` alone.
+
+## Tests and visual artifacts
+
+- Plain logic tests use JUnit 5; platform tests extend `BasePlatformTestCase`
+  (JUnit 4 + `testFramework(TestFrameworkType.Platform)`), which means JUnit 3 style assertions:
+  `assertTrue(message, condition)`, not `assertTrue(condition, message)`.
+- Fixtures are generated on the fly (`TestTextures.kt`: KTX1 RGBA8 and ASTC void-extent blocks),
+  so no game assets are committed.
+- `SampleOracleTest` is opt-in (`-Dktx.samples=<dirs>`, `-Dktx.samples.limit`,
+  `-Dktx.samples.minPsnr`) and compares decoded textures with sibling PNGs. Some game assets have
+  PNGs that no longer match their KTX (alpha masks, re-exported decals), so the default pass mark
+  is a loose 25 dB; it is a smoke test, not an exactness test.
+- `DebugDumpTest` is a development helper: `-Dktx.dump=<file>` writes the decoded PNG to the temp
+  dir, `-Dktx.file=<file> -Dktx.oracle=<prefix>` compares texels against a raw RGBA dump produced
+  by an independent decoder. `AstcDecoder.diagnostics` fills `lastBlockDescription` per block.
+- After canvas changes, run `test` and inspect `build/reports/render/*.png`.
+
+## Release checklist
+
+Only when explicitly asked to release:
+
+1. Bump `version`, write `changeNotes` in `build.gradle.kts`.
+2. Release build against 2025.2 (the default command); tests must be green.
+3. `verifyPlugin` against 2025.2, 2026.2 and 2026.3 (configured in `pluginVerification`).
+   Requirements: **Compatible, 0 internal API usages, 0 deprecated API usages**.
+4. `git tag -a v<version>` and
+   `gh release create v<version> "build/distributions/ktx-viewer-<version>.zip" --title ... --notes-file ...`.
+5. The first Marketplace upload is manual (the plugin page's "Upload" button); later versions can
+   use `.\gradlew.bat publishPlugin -PintellijPlatformPublishingToken=...`. The token must never be
+   committed.
+
+## Pitfalls
+
+- `buildSearchableOptions` is disabled on purpose; do not re-enable it.
+- `kotlin.stdlib.default.dependency=false` — the Kotlin stdlib ships with the platform; never
+  bundle a second copy. `buildPlugin` must keep aircompressor in `lib/` and nothing else.
+- `idea-version since-build="252"` is set explicitly. Removing it would default to the major of
+  the build IDE (263 when building against 2026.3) and silently drop every older IDE.
+- Kotlin warns that language version 2.1 is deprecated; that warning is expected and can only be
+  removed by raising the minimum IDE.
+- The configuration cache is disabled for the platform plugin; do not enable it blindly.
+- KTX2 supercompression values are `0 = none`, `1 = BasisLZ`, `2 = Zstandard`, `3 = ZLIB`
+  (the KTX2 spec enum, not the order used by older notes in this project).
+- `DecodedImage.toBufferedImage` copies through `DataBufferInt`; never use `setRGB` per pixel.
+- Non-sRGB `interpolate` must use `(low << 8) | low`, sRGB `| 0x80`.
+- Keep `TextureDecoder` creating one decoder per strip: the decoders hold scratch arrays and
+  reusing an instance across threads corrupts output (`ArrayIndexOutOfBoundsException`).
+- `MediaType`/`FileType` must not be registered for the extensions.
+- Git normalizes line endings via `.gitattributes`; the working tree may show CRLF. Do not
+  reformat files just to change line endings.

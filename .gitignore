@@ -1,0 +1,11 @@
+.gradle/
+build/
+.idea/
+*.iml
+out/
+.kotlin/
+.intellijPlatform/
+local.properties
+docs/marketplace/
+tools/*.exe
+tools/*.dll

@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<idea-plugin url="https://github.com/IljaGnezdilov/intellij-ktx-viewer">
+    <id>org.cprime.ktxviewer</id>
+    <name>KTX Viewer</name>
+    <vendor url="https://c-prime.org" email="ilja_gnezdilov@mail.ru">c-prime</vendor>
+
+    <description><![CDATA[
+        <p>Preview KTX and KTX2 textures in the IDE.</p>
+        <p>Opens Khronos texture containers (<code>.ktx</code>, <code>.ktx2</code>) in a read-only viewer and
+        decodes the compressed payload to an image. Supports ASTC, Basis Universal UASTC, ETC1/ETC2 and
+        uncompressed formats, mipmaps, arrays, cubemaps, metadata and PNG export.</p>
+    ]]></description>
+
+    <idea-version since-build="252"/>
+
+    <depends>com.intellij.modules.platform</depends>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <fileEditorProvider id="ktx-viewer"
+                            implementation="org.cprime.ktxviewer.editor.KtxFileEditorProvider"/>
+    </extensions>
+</idea-plugin>
