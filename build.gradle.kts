@@ -173,7 +173,15 @@ tasks {
             showStandardStreams = true
         }
         // Forward the opt-in sample oracle switches to the forked test JVM.
-        listOf("ktx.samples", "ktx.samples.limit", "ktx.samples.minPsnr", "ktx.dump", "ktx.file", "ktx.oracle").forEach { key ->
+        listOf(
+            "ktx.samples",
+            "ktx.samples.limit",
+            "ktx.samples.minPsnr",
+            "ktx.dump",
+            "ktx.file",
+            "ktx.oracle",
+            "ktx.etc",
+        ).forEach { key ->
             System.getProperty(key)?.let { systemProperty(key, it) }
         }
     }

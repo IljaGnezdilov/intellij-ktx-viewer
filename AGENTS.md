@@ -108,6 +108,16 @@ KtxViewerBundle (messages + _ru bundle)
   read backwards from bit 127.
 - ETC pixel index bits are always at `x*4 + y` / `16 + x*4 + y`; the `unscramble = {2,3,1,0}`
   permutation applies only to ETC1/differential blocks.
+- ETC2 + EAC blocks are **alpha first, colour second** (8 + 8 bytes); the opposite order decodes
+  to stripes. EAC alpha has no multiplier: byte 0 is the base, the low nibble of byte 1 is the
+  table codeword, the rest is unused, then 48 selector bits in raster order, MSB first.
+- In ETC2 planar mode the low 32-bit word is used **without** restuffing: its fields stay at
+  `31..25`, `24..19`, `18..13`, `12..6`, `5..0`. Using the packed 57-bit offsets shifts blue by a
+  bit and turns a gradient into a steep blue ramp.
+- Punch-through ETC2 (`0x9276`): bit 33 is the *opaque* bit, not the differential bit. Mode
+  selection (T/H/planar/differential) is the same as plain ETC2; table 149 drops the middle two
+  modifiers, and an index of (msb=1, lsb=0) decodes to transparent black when the block is not
+  opaque.
 
 ## Version and metadata
 
@@ -131,7 +141,10 @@ it), and leave `plugin.xml` alone.
   (JUnit 4 + `testFramework(TestFrameworkType.Platform)`), which means JUnit 3 style assertions:
   `assertTrue(message, condition)`, not `assertTrue(condition, message)`.
 - Fixtures are generated on the fly (`TestTextures.kt`: KTX1 RGBA8 and ASTC void-extent blocks),
-  so no game assets are committed.
+  so no game assets are committed. `src/test/resources/fixtures/etc/*.ktx` are real
+  `EtcTool.exe` (etc2comp) output for `expected.png`, a small generated gradient; `EtcFixtureTest`
+  gates the ETC decoders at 34/42/42 dB. Regenerate them with
+  `EtcTool.exe expected.png -format ETC1|RGB8A1|RGBA8 -output <name>.ktx` if the decoders change.
 - `SampleOracleTest` is opt-in (`-Dktx.samples=<dirs>`, `-Dktx.samples.limit`,
   `-Dktx.samples.minPsnr`) and compares decoded textures with sibling PNGs. Some game assets have
   PNGs that no longer match their KTX (alpha masks, re-exported decals), so the default pass mark

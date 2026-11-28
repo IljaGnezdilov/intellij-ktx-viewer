@@ -25,12 +25,18 @@ internal class EtcDecoder(
         blockWidth: Int,
         blockHeight: Int,
     ) {
-        // ETC2 RGBA stores the EAC alpha block before the colour block.
+        if (punchThroughAlpha) {
+            decodePunchThrough(be32(src, srcOffset), be32(src, srcOffset + 4))
+            writeBlock(block, dst, dstOffset, dstStride, blockWidth, blockHeight)
+            return
+        }
+
+        // ETC2 with EAC alpha stores the 8-byte alpha block first and the colour block after it.
         val colorOffset = if (blockBytes == 16) srcOffset + 8 else srcOffset
         val colorP1 = be32(src, colorOffset)
         val colorP2 = be32(src, colorOffset + 4)
 
-        val diffBit = if (etc2) bitsHigh(colorP1, 1, 33) != 0 else bitsHigh(colorP1, 1, 33) != 0
+        val diffBit = bitsHigh(colorP1, 1, 33) != 0
         var mode = MODE_DIFFERENTIAL
         if (etc2 && diffBit) {
             val red = bitsHigh(colorP1, 5, 63) + signExtend3(bitsHigh(colorP1, 3, 58))
@@ -58,8 +64,40 @@ internal class EtcDecoder(
         writeBlock(block, dst, dstOffset, dstStride, blockWidth, blockHeight)
     }
 
+    /**
+     * ETC2 RGB with punch-through alpha (`GL_COMPRESSED_RGB8_PUNCHTHROUGH_ALPHA1_ETC2`). The mode
+     * is selected exactly like in plain ETC2, but bit 33 is the "opaque" bit instead of the
+     * differential bit: it picks modifier table 148 or 149 and, when the block is not opaque, a
+     * texel index of (1,0) decodes to fully transparent black.
+     */
+    private fun decodePunchThrough(part1: Int, part2: Int) {
+        val opaque = bitsHigh(part1, 1, 33) != 0
+        val red = bitsHigh(part1, 5, 63) + signExtend3(bitsHigh(part1, 3, 58))
+        val green = bitsHigh(part1, 5, 55) + signExtend3(bitsHigh(part1, 3, 50))
+        val blue = bitsHigh(part1, 5, 47) + signExtend3(bitsHigh(part1, 3, 42))
+        when {
+            red !in 0..31 -> decodeT(part1, part2)
+            green !in 0..31 -> decodeH(part1, part2)
+            blue !in 0..31 -> decodePlanar(part1, part2)
+            else -> decodeEtc1(part1, part2, differential = true, punchOpaque = opaque)
+        }
+        if (opaque) return
+        for (y in 0 until 4) {
+            for (x in 0 until 4) {
+                val n = x * 4 + y
+                val raw = (((part2 ushr (16 + n)) and 1) shl 1) or ((part2 ushr n) and 1)
+                if (raw == 2) block[y * 4 + x] = 0
+            }
+        }
+    }
+
     /** ETC1 individual (diffBit = 0) and differential (diffBit = 1), also the ETC2 base mode. */
-    private fun decodeEtc1(part1: Int, part2: Int, differential: Boolean) {
+    private fun decodeEtc1(
+        part1: Int,
+        part2: Int,
+        differential: Boolean,
+        punchOpaque: Boolean? = null,
+    ) {
         val flip = bitsHigh(part1, 1, 32) != 0
         val table0 = bitsHigh(part1, 3, 39)
         val table1 = bitsHigh(part1, 3, 36)
@@ -86,15 +124,11 @@ internal class EtcDecoder(
                 val raw = (((part2 ushr (16 + n)) and 1) shl 1) or ((part2 ushr n) and 1)
                 val index = UNSCRAMBLE[raw]
                 val pixel = y * 4 + x
-
-                if (punchThroughAlpha && !differential && index == 1) {
-                    block[pixel] = 0
-                    continue
-                }
-                val modifier = if (punchThroughAlpha && !differential && index == 2) {
+                val table = if (if (flip) y >= 2 else x >= 2) table1 else table0
+                // Table 149 (punch-through, not opaque) keeps only the outermost modifiers.
+                val modifier = if (punchOpaque == false && index != 0 && index != 3) {
                     0
                 } else {
-                    val table = if (if (flip) y >= 2 else x >= 2) table1 else table0
                     MODIFIERS[table][index]
                 }
                 val base = if (if (flip) y >= 2 else x >= 2) base1 else base0
@@ -170,15 +204,17 @@ internal class EtcDecoder(
             expand7(bitsHigh(word1, 7, 57)),
             expand6(bitsHigh(word1, 6, 50)),
         )
+        // The low word is used without restuffing, so its fields keep their original positions
+        // (31..25, 24..19, 18..13, 12..6, 5..0) instead of the packed 57-bit layout.
         val horizontal = intArrayOf(
             expand6(bitsHigh(word1, 6, 44)),
             expand7(bitsHigh(word1, 7, 38)),
-            expand6(bitsLow(part2, 6, 31)),
+            expand6(bitsLow(part2, 6, 24)),
         )
         val vertical = intArrayOf(
-            expand6(bitsLow(part2, 6, 25)),
-            expand7(bitsLow(part2, 7, 19)),
-            expand6(bitsLow(part2, 6, 12)),
+            expand6(bitsLow(part2, 6, 18)),
+            expand7(bitsLow(part2, 7, 12)),
+            expand6(bitsLow(part2, 6, 5)),
         )
 
         for (y in 0 until 4) {
@@ -208,11 +244,14 @@ internal class EtcDecoder(
         }
     }
 
-    /** EAC alpha: one byte of base, a nibble pair of table and multiplier, then 48 selector bits. */
+    /**
+     * EAC alpha (R11_EAC): one byte of base, a 4-bit table codeword and 16 three-bit selectors in
+     * raster order, most significant bit first. The remaining four bits of the second byte are
+     * unused: unlike RG11_EAC there is no multiplier.
+     */
     private fun decodeEacAlpha(src: ByteArray, offset: Int) {
         val base = src[offset].toInt() and 0xFF
         val table = src[offset + 1].toInt() and 0xF
-        val multiplier = (src[offset + 1].toInt() ushr 4) and 0xF
 
         var selectors = 0L
         for (i in 0 until 6) {
@@ -221,8 +260,8 @@ internal class EtcDecoder(
         val modifiers = EAC_MODIFIERS[table]
         for (y in 0 until 4) {
             for (x in 0 until 4) {
-                val selector = ((selectors ushr (45 - (y + x * 4) * 3)) and 7).toInt()
-                val alpha = (base + multiplier * modifiers[selector]).coerceIn(0, 255)
+                val selector = ((selectors ushr (45 - (y * 4 + x) * 3)) and 7).toInt()
+                val alpha = (base + modifiers[selector]).coerceIn(0, 255)
                 val pixel = y * 4 + x
                 block[pixel] = block[pixel] and 0x00FFFFFF or (alpha shl 24)
             }

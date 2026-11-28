@@ -4,6 +4,7 @@ import org.cprime.ktxviewer.parse.KtxReader
 import org.junit.jupiter.api.Test
 import java.io.File
 import javax.imageio.ImageIO
+import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /**
@@ -23,7 +24,96 @@ class DebugDumpTest {
         val image = TextureDecoder.decode(texture, 0)
         val out = File(System.getProperty("java.io.tmpdir"), file.nameWithoutExtension + "-decoded.png")
         ImageIO.write(image.toBufferedImage(), "png", out)
+        val alphaOut = File(System.getProperty("java.io.tmpdir"), file.nameWithoutExtension + "-alpha.png")
+        ImageIO.write(
+            org.cprime.ktxviewer.ui.ChannelRender.render(
+                image.pixels,
+                image.width,
+                image.height,
+                org.cprime.ktxviewer.ui.ChannelView.ALPHA,
+            ),
+            "png",
+            alphaOut,
+        )
         System.err.println("format=${texture.info.format} size=${image.width}x${image.height} -> $out")
+        System.err.println(
+            "pixels: " + (0 until minOf(6, image.pixels.size)).joinToString(" ") {
+                "%08X".format(image.pixels[it])
+            },
+        )
+    }
+
+    @Test
+    fun compareEtcOracle() {
+        val prefix = System.getProperty("ktx.etc") ?: return
+        val spec = File("$prefix.json").readText()
+        val width = Regex("\"width\":(\\d+)").find(spec)?.groupValues?.get(1)?.toInt() ?: return
+        val height = Regex("\"height\":(\\d+)").find(spec)?.groupValues?.get(1)?.toInt() ?: return
+        val mode = Regex("\"mode\":\"(\\w+)\"").find(spec)?.groupValues?.get(1) ?: return
+        val blockBytes = Regex("\"blockBytes\":(\\d+)").find(spec)?.groupValues?.get(1)?.toInt() ?: 8
+        val data = File("$prefix.bin").readBytes()
+        val raw = File("$prefix.rgba").readBytes()
+
+        val decoder = when (mode) {
+            "etc1" -> EtcDecoder(8, etc2 = false, punchThroughAlpha = false)
+            "etc2" -> EtcDecoder(8, etc2 = true, punchThroughAlpha = false)
+            "etc2a1" -> EtcDecoder(8, etc2 = true, punchThroughAlpha = true)
+            else -> EtcDecoder(16, etc2 = true, punchThroughAlpha = false)
+        }
+        val pixels = IntArray(width * height)
+        val blocksX = width / 4
+        val blocksY = height / 4
+        for (by in 0 until blocksY) {
+            for (bx in 0 until blocksX) {
+                decoder.decodeBlock(data, (by * blocksX + bx) * blockBytes, pixels, by * 4 * width + bx * 4, width, 4, 4)
+            }
+        }
+
+        var bad = 0
+        var worst = 0
+        val badBlocks = IntArray(blocksX * blocksY)
+        for (y in 0 until height) {
+            for (x in 0 until width) {
+                val i = y * width + x
+                val o = i * 4
+                val expected = DecodedImage.argb(raw[o + 3].toInt(), raw[o].toInt(), raw[o + 1].toInt(), raw[o + 2].toInt())
+                val actual = pixels[i]
+                var diff = 0
+                for (shift in intArrayOf(24, 16, 8, 0)) {
+                    diff = maxOf(diff, kotlin.math.abs(((actual ushr shift) and 0xFF) - ((expected ushr shift) and 0xFF)))
+                }
+                if (diff > 0) {
+                    bad++
+                    badBlocks[(y / 4) * blocksX + (x / 4)]++
+                }
+                worst = maxOf(worst, diff)
+            }
+        }
+        System.err.println("etc $mode: $bad/${width * height} pixels differ, worst=$worst")
+        // Random blocks are often invalid (ETC1 differential with out-of-range bases) or use the
+        // other decoder's block layout (ETC2 RGBA), so this is a report, not an assertion: look at
+        // it while working on the decoder, and rely on EtcFixtureTest for the regression gate.
+        val firstBadBlock = badBlocks.indexOfFirst { it > 0 }
+        if (firstBadBlock >= 0) {
+            val bx = firstBadBlock % blocksX
+            val by = firstBadBlock / blocksX
+            System.err.println(
+                "  first bad block ($bx,$by) bytes=" +
+                    (0 until blockBytes).joinToString("") {
+                        "%02X".format(data[firstBadBlock * blockBytes + it])
+                    },
+            )
+            for (y in by * 4 until by * 4 + 4) {
+                for (x in bx * 4 until bx * 4 + 4) {
+                    val i = y * width + x
+                    val o = i * 4
+                    val expected = DecodedImage.argb(raw[o + 3].toInt(), raw[o].toInt(), raw[o + 1].toInt(), raw[o + 2].toInt())
+                    if (pixels[i] != expected) {
+                        System.err.println("   ($x,$y) %08X vs %08X".format(pixels[i], expected))
+                    }
+                }
+            }
+        }
     }
 
     @Test
