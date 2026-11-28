@@ -63,7 +63,34 @@ class KtxEditorProviderTest : BasePlatformTestCase() {
         assertEquals(8, decoded.width)
         assertEquals(8, decoded.height)
         assertTrue("decoded pixels differ from the source", decoded.pixels.contentEquals(pixels))
+
+        // Paint the whole editor (toolbar, canvas, metadata panel) offscreen: this catches layout
+        // and painting regressions in the UI that unit tests on the decoder cannot see.
+        panel.setSize(900, 600)
+        layoutRecursively(panel)
+        val snapshot = java.awt.image.BufferedImage(900, 600, java.awt.image.BufferedImage.TYPE_INT_RGB)
+        val graphics = snapshot.createGraphics()
+        try {
+            panel.paint(graphics)
+        } finally {
+            graphics.dispose()
+        }
+        val renderDir = File("build/reports/render").apply { mkdirs() }
+        javax.imageio.ImageIO.write(snapshot, "png", File(renderDir, "editor.png"))
+        val colors = HashSet<Int>()
+        for (y in 0 until 600 step 7) {
+            for (x in 0 until 900 step 7) colors.add(snapshot.getRGB(x, y))
+        }
+        assertTrue("the editor render is unexpectedly flat: ${colors.size} colours", colors.size > 8)
+
         editor.dispose()
+    }
+
+    private fun layoutRecursively(component: java.awt.Component) {
+        component.doLayout()
+        if (component is java.awt.Container) {
+            for (child in component.components) layoutRecursively(child)
+        }
     }
 
     private fun addFile(name: String, bytes: ByteArray): VirtualFile {

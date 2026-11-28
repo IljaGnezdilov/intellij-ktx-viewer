@@ -177,7 +177,11 @@ class ImageCanvas : JComponent() {
     private fun installMouseHandlers() {
         val handler = object : MouseAdapter() {
             override fun mousePressed(event: MouseEvent) {
-                if (event.button != MouseEvent.BUTTON1 || image == null) return
+                if (event.button != MouseEvent.BUTTON1 || image == null) {
+                    requestFocusInWindow()
+                    return
+                }
+                requestFocusInWindow()
                 dragging = true
                 dragStart = event.point
                 dragOriginX = originX
