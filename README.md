@@ -16,6 +16,8 @@ The plugin only reads textures and never modifies them.
 indexing and out of the text editor, and a double click in the Project view opens the viewer
 directly (no "register this file type" dialog).
 
+![KTX Viewer](docs/viewer.png)
+
 ## Installation
 
 **Manually** (archive from [Releases](https://github.com/IljaGnezdilov/intellij-ktx-viewer/releases)):

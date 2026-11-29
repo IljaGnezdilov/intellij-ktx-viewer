@@ -188,6 +188,7 @@ tasks {
             "ktx.file",
             "ktx.oracle",
             "ktx.etc",
+            "ktx.screenshots",
         ).forEach { key ->
             System.getProperty(key)?.let { systemProperty(key, it) }
         }
