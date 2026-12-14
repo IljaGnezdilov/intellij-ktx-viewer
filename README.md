@@ -12,9 +12,10 @@ decoded by pure Kotlin/Java code: no native libraries, no separate tool installa
 
 The plugin only reads textures and never modifies them.
 
-`.ktx` and `.ktx2` are registered as a read-only **binary** file type: textures stay out of
-indexing and out of the text editor, and a double click in the Project view opens the viewer
-directly (no "register this file type" dialog).
+Double-click a `.ktx` or `.ktx2` file in the Project view to open the read-only viewer.
+For KTX files with other names, choose **Khronos KTX or KTX2 texture container** in
+**Register New File Type Association**. You can also add or remove filename patterns
+under **Settings → Editor → File Types**.
 
 ![KTX Viewer](docs/viewer.png)
 
