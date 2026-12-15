@@ -88,7 +88,13 @@ decode/  TextureDecoder  dispatch + parallel strip decoding (one decoder instanc
 ui/      ImageCanvas     zoom/pan/checkerboard/pixel hover/offscreen renderable
          ChannelRender    RGB/R/G/B/A views
          KtxInfoPanel     metadata panel
+         UvViewSync       UvView/UvViewMath (UV <-> transform); UvViewSync (two-canvas sync,
+                          re-entrancy guard)
 editor/  KtxFileEditorProvider / KtxFileEditor / KtxEditorPanel / KtxEditorState
+         KtxDiffPanel     compare mode: two sides in a JBSplitter, Sync views toggle,
+                          UvViewSync wiring, captureState
+         KtxDiffSidePanel one side: own combos/canvas/decode/LRU 128 MiB
+         KtxErrorText     shared describeError
 KtxViewerBundle (messages + _ru bundle)
 ```
 
@@ -195,5 +201,20 @@ Only when explicitly asked to release:
   extension in `accept()`, so another plugin that wins the extension association does not hide the
   viewer. Never turn `KtxFileType` into a text type: that would index textures and offer the text
   editor as the default.
+- Each compare side owns its own `KtxTexture` and its own 128 MiB LRU cache; never share a
+  texture or a decompressor between sides (`ZstdDecompressor` is stateful, see above).
+- `ImageCanvas.setUvView` is a silent apply: it notifies `onZoomChanged` and repaints, not
+  `onViewChanged`. `onViewChanged` fires only for user/command view changes (pan, wheel, zoom
+  buttons, fit, 1:1). The sync invariant is matching UV centre and `spanU`; the target scale is
+  clamped into `[0.02, 32]`, so on a clamp the centre stays exact while the visible width may
+  diverge.
+- In compare mode the main toolbar (`Export PNG`, `Reload`) and the metadata panel are not
+  shown; return to Single view for them. This is by design.
+- `KtxDiffPanel.onSilentFallback` is deferred: a side can fail inside the constructor (headless
+  tests run `Task.Backgroundable.queue()` synchronously), so the panel sets `fallbackFired` and
+  its setter invokes a newly assigned callback immediately, once per panel. Assign it last in
+  `beginCompare`, after `diffPanel = panel` and the card is attached, or the immediate call would
+  see `diffPanel == null` and lose the fallback. After a side's first image, late decode errors
+  show the side's error card without triggering the silent fallback.
 - Git normalizes line endings via `.gitattributes`; the working tree may show CRLF. Do not
   reformat files just to change line endings.

@@ -3,6 +3,8 @@ package org.cprime.ktxviewer.editor
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.Logger
+import com.intellij.openapi.fileChooser.FileChooser
+import com.intellij.openapi.fileChooser.FileChooserDescriptorFactory
 import com.intellij.openapi.fileChooser.FileChooserFactory
 import com.intellij.openapi.fileChooser.FileSaverDescriptor
 import com.intellij.openapi.fileEditor.FileEditorState
@@ -11,18 +13,18 @@ import com.intellij.openapi.progress.Task
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.util.Computable
+import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.ui.JBSplitter
 import com.intellij.ui.components.JBLabel
 import com.intellij.ui.components.JBTextArea
 import com.intellij.util.ui.JBUI
+import org.cprime.ktxviewer.KtxFileType
 import org.cprime.ktxviewer.KtxViewerBundle
 import org.cprime.ktxviewer.decode.DecodedImage
 import org.cprime.ktxviewer.decode.TextureDecoder
-import org.cprime.ktxviewer.parse.KtxFormatException
 import org.cprime.ktxviewer.parse.KtxReader
 import org.cprime.ktxviewer.parse.KtxTexture
-import org.cprime.ktxviewer.parse.UnsupportedTextureException
 import org.cprime.ktxviewer.ui.ChannelRender
 import org.cprime.ktxviewer.ui.ChannelView
 import org.cprime.ktxviewer.ui.ImageCanvas
@@ -50,6 +52,8 @@ import kotlin.math.roundToInt
 /**
  * The main view: a toolbar with mip/layer/face/slice and channel selection, the image canvas and
  * the metadata panel. Decoding runs on a background thread and decoded levels are cached.
+ * Compare mode ([startCompare]) replaces the canvas area with a [KtxDiffPanel] showing a second
+ * texture side by side; the single view and its state survive underneath.
  */
 class KtxEditorPanel(
     private val project: Project,
@@ -59,6 +63,8 @@ class KtxEditorPanel(
     private val canvas = ImageCanvas()
     private val infoPanel = KtxInfoPanel()
     private val splitter = JBSplitter(false, 0.72f)
+    private lateinit var toolbar: JComponent
+    private lateinit var compareButton: JButton
     private val cards = JPanel(CardLayout())
     private val mipCombo = JComboBox<LevelItem>()
     private val layerCombo = JComboBox<Int>()
@@ -80,6 +86,8 @@ class KtxEditorPanel(
     private var pendingState: KtxEditorState? = null
     private var current: DecodedImage? = null
     private var currentScale: Double? = null
+    private var diffPanel: KtxDiffPanel? = null
+    private var singleDecodeDeferred = false
 
     private val cache = object : LinkedHashMap<Long, DecodedImage>(4, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, DecodedImage>): Boolean {
@@ -90,7 +98,8 @@ class KtxEditorPanel(
     }
 
     init {
-        add(createToolbar(), BorderLayout.NORTH)
+        toolbar = createToolbar()
+        add(toolbar, BorderLayout.NORTH)
         add(createCards(), BorderLayout.CENTER)
         add(createStatusBar(), BorderLayout.SOUTH)
         load()
@@ -149,6 +158,9 @@ class KtxEditorPanel(
         right.add(createButton("+") { canvas.zoomIn() })
         right.add(createButton(KtxViewerBundle.message("toolbar.fit")) { canvas.fit() })
         right.add(createButton(KtxViewerBundle.message("toolbar.actual")) { canvas.actualSize() })
+        compareButton = createButton(KtxViewerBundle.message("toolbar.compare")) { chooseCompareFile() }
+        compareButton.isEnabled = false
+        right.add(compareButton)
         right.add(createButton(KtxViewerBundle.message("toolbar.export")) { exportPng() })
         right.add(createButton(KtxViewerBundle.message("toolbar.reload")) { load() })
 
@@ -234,6 +246,9 @@ class KtxEditorPanel(
     private fun load() {
         showCard(CARD_LOADING)
         statusLabel.text = KtxViewerBundle.message("status.decoding")
+        // Compare is disabled while the load is in flight so the user cannot start a compare
+        // session that a late onTextureLoaded would tear down (see the isComparing guard there).
+        compareButton.isEnabled = false
         object : Task.Backgroundable(project, KtxViewerBundle.message("task.decoding"), true) {
             private var parsed: KtxTexture? = null
             private var failure: Throwable? = null
@@ -301,10 +316,15 @@ class KtxEditorPanel(
         }
         cache[key(level, layer(), face(), slice())] = image
         current = image
+        pendingState = null
+        // A load that finished while a compare session is active must not disturb the diff card:
+        // only the single-view model is refreshed, the compare UI stays exactly as it is.
+        if (isComparing()) return
         showCurrent()
         showCard(CARD_IMAGE)
         updateStatusForImage(image)
-        pendingState = null
+        if (!isComparing()) compareButton.isEnabled = true
+        if (state != null && state.comparePath.isNotEmpty()) reopenCompare(state)
     }
 
     private fun populateCombos(texture: KtxTexture) {
@@ -363,7 +383,8 @@ class KtxEditorPanel(
             updateStatusForImage(cached)
             return
         }
-        statusLabel.text = KtxViewerBundle.message("status.decoding")
+        // While comparing the status line belongs to the diff panel (same guard as onSuccess).
+        if (!isComparing()) statusLabel.text = KtxViewerBundle.message("status.decoding")
         object : Task.Backgroundable(project, KtxViewerBundle.message("task.level", level), true) {
             private var image: DecodedImage? = null
             private var failure: Throwable? = null
@@ -386,7 +407,8 @@ class KtxEditorPanel(
                     cache[key(level, layer, face, slice)] = decoded
                     current = decoded
                     showCurrent()
-                    updateStatusForImage(decoded)
+                    // While a compare session is active the status line belongs to the diff panel.
+                    if (!isComparing()) updateStatusForImage(decoded)
                 } else if (error != null) {
                     showError(error)
                 }
@@ -461,23 +483,16 @@ class KtxEditorPanel(
     }
 
     private fun showError(throwable: Throwable) {
+        // A main-file failure during compare mode (only reachable from a leftover background
+        // task) must not leave the dead diff card on screen.
+        if (isComparing()) exitCompare()
         val (title, text) = describeError(throwable)
         errorTitle.text = title
         errorText.text = text
         errorText.caretPosition = 0
+        compareButton.isEnabled = false
         showCard(CARD_ERROR)
         statusLabel.text = ""
-    }
-
-    private fun describeError(throwable: Throwable): Pair<String, String> = when (throwable) {
-        is UnsupportedTextureException -> KtxViewerBundle.message("error.generic") to
-            throwable.message.orEmpty()
-
-        is KtxFormatException -> KtxViewerBundle.message("error.notKtx") to
-            throwable.message.orEmpty()
-
-        else -> KtxViewerBundle.message("error.generic") to
-            (throwable.message ?: throwable.javaClass.simpleName)
     }
 
     private fun openInSystem() {
@@ -492,9 +507,106 @@ class KtxEditorPanel(
         }
     }
 
+    // ------------------------------------------------------------------ compare mode
+
+    /** Offers the KTX file chooser and starts a comparison with the chosen texture. */
+    private fun chooseCompareFile() {
+        val descriptor = FileChooserDescriptorFactory.singleFile()
+            .withTitle(KtxViewerBundle.message("compare.choose.title"))
+            .withDescription(KtxViewerBundle.message("compare.choose.description"))
+            .withExtensionFilter(KtxFileType.INSTANCE)
+        val chosen = FileChooser.chooseFile(descriptor, project, file) ?: return
+        if (chosen == file || chosen.path == file.path) {
+            Messages.showInfoMessage(
+                project,
+                KtxViewerBundle.message("compare.sameFile"),
+                KtxViewerBundle.message("compare.title"),
+            )
+            return
+        }
+        startCompare(chosen)
+    }
+
+    /**
+     * Replaces the single view with a side-by-side comparison against [other]. Returns false with
+     * no side effects when the main texture is not loaded yet, [other] is unusable (the panel's
+     * own file, a directory, invalid, or not a ktx/ktx2 file) or compare mode is already active.
+     * Decoding of both sides runs asynchronously inside the new [KtxDiffPanel].
+     */
+    internal fun startCompare(other: VirtualFile): Boolean {
+        if (texture == null) return false
+        if (isComparing()) return false
+        if (other == file || other.path == file.path) return false
+        if (other.isDirectory) return false
+        if (!other.isValid) return false
+        if (!isKtxTexture(other)) return false
+        return beginCompare(other, captureSingleState(), silentFallback = false)
+    }
+
+    /** Leaves compare mode; the single view and its state are left as they were. Idempotent. */
+    internal fun exitCompare() {
+        val panel = diffPanel ?: return
+        diffPanel = null
+        panel.dispose()
+        cards.remove(panel)
+        showCard(CARD_IMAGE)
+        toolbar.isVisible = true
+        compareButton.isEnabled = texture != null
+        val image = current
+        if (image != null) updateStatusForImage(image) else statusLabel.text = KtxViewerBundle.message("status.ready")
+        // Re-sync the single view only when applySingleState actually deferred its decode
+        // (restore-after-load): the restored selection may sit undecoded and beginCompare
+        // cleared the single-view cache. In the interactive path the canvas and current already
+        // match the selection, and decoding here would refit the view and lose the zoom/pan.
+        if (singleDecodeDeferred) {
+            singleDecodeDeferred = false
+            requestDecode()
+        }
+    }
+
+    internal fun isComparing(): Boolean = diffPanel != null
+
+    internal fun diffPanelOrNull(): KtxDiffPanel? = diffPanel
+
+    private fun beginCompare(other: VirtualFile, state: KtxEditorState, silentFallback: Boolean): Boolean {
+        if (isComparing()) return false
+        // The single-view LRU is redundant while both sides keep their own decoded-level caches.
+        cache.clear()
+        // A fresh session starts clean: only applySingleState during this session may defer a
+        // decode for exitCompare to re-sync.
+        singleDecodeDeferred = false
+        val panel = KtxDiffPanel(
+            project,
+            rightFile = other,
+            leftFile = file,
+            state = state,
+            silentFallback = silentFallback,
+        )
+        panel.onStatusText = { statusLabel.text = it }
+        panel.onExit = { exitCompare() }
+        diffPanel = panel
+        cards.add(panel, CARD_DIFF)
+        showCard(CARD_DIFF)
+        toolbar.isVisible = false
+        compareButton.isEnabled = false
+        // Assigned last on purpose: in headless test mode background tasks run synchronously, so
+        // a side can fail inside the KtxDiffPanel constructor. If it already did, assigning the
+        // listener fires it immediately (see KtxDiffPanel.onSilentFallback) and exitCompare tears
+        // down the card that was just attached.
+        if (silentFallback) panel.onSilentFallback = { exitCompare() }
+        return true
+    }
+
+    private fun isKtxTexture(candidate: VirtualFile): Boolean {
+        val extension = candidate.extension ?: return false
+        return extension.equals("ktx", ignoreCase = true) || extension.equals("ktx2", ignoreCase = true)
+    }
+
     // ------------------------------------------------------------------ state
 
-    fun captureState(): FileEditorState = KtxEditorState(
+    fun captureState(): FileEditorState = diffPanel?.captureState() ?: captureSingleState()
+
+    private fun captureSingleState(): KtxEditorState = KtxEditorState(
         level = levelIndex(),
         layer = layer(),
         face = face(),
@@ -509,6 +621,25 @@ class KtxEditorPanel(
             pendingState = state
             return
         }
+        if (state.comparePath.isNotEmpty()) reopenCompare(state)
+        // The single-view fields are applied even when the compare session reopened successfully:
+        // the saved selection must survive a later exit back to the single view. The decode is
+        // deferred while the diff card is up (see applySingleState); exitCompare re-syncs then.
+        applySingleState(state)
+    }
+
+    /**
+     * Reopens compare mode for a restored state. A compare failure on either side falls back to
+     * the single view silently. Returns false (staying in the single view) when
+     * [KtxEditorState.comparePath] no longer resolves to a valid ktx/ktx2 file.
+     */
+    private fun reopenCompare(state: KtxEditorState): Boolean {
+        val resolved = LocalFileSystem.getInstance().refreshAndFindFileByPath(state.comparePath) ?: return false
+        if (resolved.isDirectory || !resolved.isValid || !isKtxTexture(resolved)) return false
+        return beginCompare(resolved, state, silentFallback = true)
+    }
+
+    private fun applySingleState(state: KtxEditorState) {
         updatingUi = true
         val levelCount = texture?.info?.levelCount ?: 1
         mipCombo.selectedIndex = state.level.coerceIn(0, levelCount - 1)
@@ -518,7 +649,17 @@ class KtxEditorPanel(
         selectValue(channelCombo, ChannelView.fromName(state.channel))
         updatingUi = false
         currentScale = state.scale
-        requestDecode()
+        // While a compare session is open the single view is hidden and beginCompare cleared its
+        // cache: decoding now would run a background task for an invisible level whose failure
+        // would tear the session down (showError -> exitCompare). Defer instead and record it:
+        // exitCompare re-syncs the view (selected level and currentScale) only in that case;
+        // outside compare the canvas already matches the selection, so no flag and no deferral.
+        if (isComparing()) {
+            singleDecodeDeferred = true
+        } else {
+            singleDecodeDeferred = false
+            requestDecode()
+        }
     }
 
     private fun levelIndex(): Int = (mipCombo.selectedItem as? LevelItem)?.index ?: 0
@@ -542,6 +683,8 @@ class KtxEditorPanel(
         disposed = true
         canvas.onPixelHovered = null
         canvas.onZoomChanged = null
+        diffPanel?.dispose()
+        diffPanel = null
         cache.clear()
     }
 
@@ -556,6 +699,7 @@ class KtxEditorPanel(
         const val CARD_LOADING = "loading"
         const val CARD_ERROR = "error"
         const val CARD_IMAGE = "image"
+        const val CARD_DIFF = "diff"
 
         const val CACHE_BUDGET = 256L * 1024 * 1024
     }

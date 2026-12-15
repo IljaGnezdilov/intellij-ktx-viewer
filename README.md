@@ -6,9 +6,10 @@
 
 Plugin for IntelliJ IDEA **2025.2+ (build 252)**: opens Khronos texture containers —
 **KTX1** (`.ktx`) and **KTX2** (`.ktx2`) — decodes the compressed payload and shows it
-as an image, with mip/layer/face navigation, channel isolation, pixel readout, metadata
-and PNG export. ASTC, Basis Universal UASTC, ETC1/ETC2 and uncompressed formats are
-decoded by pure Kotlin/Java code: no native libraries, no separate tool installation.
+as an image, with mip/layer/face navigation, channel isolation, pixel readout, metadata,
+PNG export and side-by-side comparison of two textures with UV-synced pan and zoom.
+ASTC, Basis Universal UASTC, ETC1/ETC2 and uncompressed formats are decoded by pure
+Kotlin/Java code: no native libraries, no separate tool installation.
 
 The plugin only reads textures and never modifies them.
 
@@ -71,7 +72,16 @@ Basis Universal encoder default to Zstandard, so this covers real UASTC textures
 - export the decoded level to PNG;
 - decoded levels are cached (256 MiB LRU), decoding runs in the background with a
   progress bar;
-- `Reload` re-reads the file after the asset is re-exported.
+- `Reload` re-reads the file after the asset is re-exported;
+- **Compare…** opens a second `.ktx`/`.ktx2` texture side by side with the current one; each
+  side has its own mip/layer/face/slice/channel selection, zoom controls and background
+  decoding. In compare mode the single-view toolbar (`Export PNG`, `Reload`) and the metadata
+  panel are hidden;
+- **Sync views** (toggle) keeps pan and zoom of both sides aligned by normalized UV
+  coordinates, so it also works for textures of different sizes; **Single view** returns to
+  the single texture as it was (changes made in compare mode are not carried over);
+- the compare state — the second file, both sides' selection and the sync toggle — is restored
+  when the tab is reopened; an unavailable second file silently falls back to the single view.
 
 Decoding is done in strips on a small pool of daemon threads, so a 2048×2048 ASTC
 texture opens in well under a second on a normal machine.
@@ -86,7 +96,7 @@ texture opens in well under a second on a normal machine.
 - **BC1-BC7, PVRTC** are recognised and described in the metadata panel, but not decoded.
 - Cubemaps are shown face by face (no cross layout), 3D textures slice by slice
   (no volume rendering).
-- Read-only; no texture diff; no encoding.
+- Read-only; no encoding.
 
 ## Build and installation
 
