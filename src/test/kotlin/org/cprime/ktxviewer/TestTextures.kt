@@ -159,6 +159,104 @@ object TestTextures {
         return file.array()
     }
 
+    /**
+     * A minimal KTX2 file for a multidimensional 8-bit RGBA texture: [layers]×[faces]×[slices]
+     * images of [width]×[height] texels, each downsampled across [levels] mip levels.
+     *
+     * The level payloads hold the images layer-major, then face, then z slice — the order
+     * [KtxTexture.readImage] addresses with `imageIndex = layer * faces + face` and
+     * `offset = imageIndex * imageStride + slice * sliceBytes`. [images] must hold exactly
+     * `layers * faces * slices` arrays of `width * height` texels, in that order.
+     *
+     * [levels] must stay 1 when [slices] is greater than 1: the reader derives the per-level z
+     * extent as `pixelDepth shr level`, while each level generated here keeps all [slices] per
+     * image, so the two would disagree from the second level on.
+     */
+    fun zstdKtx2Multi(
+        width: Int,
+        height: Int,
+        images: List<IntArray>,
+        layers: Int = 1,
+        faces: Int = 1,
+        slices: Int = 1,
+        vkFormat: Int = 37,
+        levels: Int = 1,
+    ): ByteArray {
+        require(layers >= 1 && faces in 1..6 && slices >= 1) { "need layers>=1, faces in 1..6, slices>=1" }
+        require(width > 0 && height > 0)
+        require(levels == 1 || slices == 1) { "levels>1 needs slices==1: see the KDoc of this factory" }
+        require(images.size == layers * faces * slices) {
+            "expected ${layers * faces * slices} images, got ${images.size}"
+        }
+        images.forEach {
+            require(it.size == width * height) { "each image must hold ${width * height} texels" }
+        }
+
+        val compressor = ZstdCompressor()
+        val levelCount = levels.coerceIn(1, 32)
+
+        data class Level(val offset: Int, val data: ByteArray, val uncompressed: Int)
+
+        val encoded = ArrayList<Level>(levelCount)
+        for (level in 0 until levelCount) {
+            val w = (width shr level).coerceAtLeast(1)
+            val h = (height shr level).coerceAtLeast(1)
+            val source = ByteBuffer.allocate(w * h * 4 * images.size)
+            for (image in images) {
+                for (y in 0 until h) {
+                    for (x in 0 until w) {
+                        val argb = image[(y shl level) * width + (x shl level)]
+                        source.put(((argb ushr 16) and 0xFF).toByte())
+                        source.put(((argb ushr 8) and 0xFF).toByte())
+                        source.put((argb and 0xFF).toByte())
+                        source.put(((argb ushr 24) and 0xFF).toByte())
+                    }
+                }
+            }
+            val raw = source.array()
+            val compressed = ByteArray(compressor.maxCompressedLength(raw.size))
+            val size = compressor.compress(raw, 0, raw.size, compressed, 0, compressed.size)
+            encoded += Level(0, compressed.copyOf(size), raw.size)
+        }
+
+        val indexEnd = KTX2_HEADER_BYTES + KTX2_LEVEL_ENTRY_BYTES * levelCount
+        var offset = indexEnd
+        val placed = ArrayList<Level>(levelCount)
+        for (level in encoded) {
+            placed += level.copy(offset = offset)
+            offset += align4(level.data.size)
+        }
+
+        val file = ByteBuffer.allocate(offset).order(ByteOrder.LITTLE_ENDIAN)
+        file.put(KTX2_ID)
+        file.putInt(vkFormat)          // VK_FORMAT_R8G8B8A8_UNORM
+        file.putInt(1)                 // typeSize
+        file.putInt(width)
+        file.putInt(height)
+        file.putInt(slices)            // pixelDepth: the z extent of one image
+        file.putInt(layers)            // layerCount
+        file.putInt(faces)             // faceCount
+        file.putInt(levelCount)
+        file.putInt(2)                 // supercompressionScheme: Zstandard
+        file.putInt(0)                 // dfdByteOffset
+        file.putInt(0)                 // dfdByteLength
+        file.putInt(0)                 // kvdByteOffset
+        file.putInt(0)                 // kvdByteLength
+        file.putLong(0)                // sgdByteOffset
+        file.putLong(0)                // sgdByteLength
+        for (level in placed) {
+            file.putLong(level.offset.toLong())
+            file.putLong(level.data.size.toLong())
+            file.putLong(level.uncompressed.toLong())
+        }
+        for (level in placed) {
+            check(file.position() == level.offset) { "level offset mismatch" }
+            file.put(level.data)
+            while (file.position() % 4 != 0) file.put(0)
+        }
+        return file.array()
+    }
+
     private fun encodeKvd(entries: List<Pair<String, String>>): ByteArray {
         if (entries.isEmpty()) return ByteArray(0)
         val out = ByteArrayOutputStream()
