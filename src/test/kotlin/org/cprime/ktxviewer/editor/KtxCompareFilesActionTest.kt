@@ -1,5 +1,6 @@
 package org.cprime.ktxviewer.editor
 
+import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.openapi.actionSystem.ActionUiKind
 import com.intellij.openapi.actionSystem.AnAction
 import com.intellij.openapi.actionSystem.AnActionEvent
@@ -10,6 +11,7 @@ import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.testFramework.LightVirtualFile
+import com.intellij.testFramework.PlatformTestUtil
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import org.cprime.ktxviewer.TestTextures
 import java.awt.Component
@@ -268,6 +270,59 @@ class KtxCompareFilesActionTest : BasePlatformTestCase() {
 
         assertEquals("update must call the original exactly once", 1, original.updateCalls)
         assertSame("update must forward the same event to the original", event, original.lastUpdateEvent)
+    }
+
+    // ---------------------------------------------------------------- installer guard (regression, not red)
+
+    fun testInstallCompareActionRepeatedCallsDoNotThrowNorReWrap() {
+        // KtxCompareActionInstaller must replace "CompareTwoFiles" at most once per classloader:
+        // repeated installs (for instance a repeated post-startup) must not throw and must never
+        // wrap the wrapper. Regression guard — expected green on the current code.
+        val firstError = installCompareActionOffEdt()
+        assertNull("the first installCompareAction call must not throw", firstError)
+        val secondError = installCompareActionOffEdt()
+        assertNull("a repeated installCompareAction call must not throw", secondError)
+
+        val manager = ActionManager.getInstance()
+        val installed = manager.getAction("CompareTwoFiles")
+        if (installed == null) {
+            // CompareTwoFiles is not registered in this lightweight test app: only the
+            // no-throw guarantee of the repeated calls is pinned here; the re-wrap check is
+            // skipped with this explicit note (the lightweight app has no platform actions).
+            return
+        }
+        val thirdError = installCompareActionOffEdt()
+        assertNull("an install with the action already registered must not throw", thirdError)
+        val after = manager.getAction("CompareTwoFiles")
+        assertSame(
+            "a repeated install must keep the same action instance and never wrap the wrapper",
+            installed,
+            after,
+        )
+    }
+
+    /**
+     * Runs [installCompareAction] off the EDT — like the project activity it serves — and pumps
+     * the EDT until the worker finishes, so its internal `invokeAndWait` cannot deadlock on the
+     * test thread. Returns the throwable it caught, or `null`.
+     */
+    private fun installCompareActionOffEdt(): Throwable? {
+        var error: Throwable? = null
+        val worker = Thread {
+            try {
+                installCompareAction()
+            } catch (throwable: Throwable) {
+                error = throwable
+            }
+        }
+        worker.start()
+        PlatformTestUtil.waitWithEventsDispatching(
+            { "installCompareAction timed out" },
+            { !worker.isAlive },
+            20,
+        )
+        worker.join()
+        return error
     }
 
     // ---------------------------------------------------------------- fixtures

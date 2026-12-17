@@ -79,13 +79,13 @@ internal class KtxCompareFilesAction(
         if (files.size != 2) return null
         val first = files[0]
         val second = files[1]
-        if (first === second || first.path == second.path) return null
+        if (first == second || first.path == second.path) return null
         if (!isKtxTextureFile(first) || !isKtxTextureFile(second)) return null
 
         val anchorFile = tree.anchorSelectionPath?.let { virtualFileFromTreePath(it) }
         val leadFile = tree.leadSelectionPath?.let { virtualFileFromTreePath(it) }
         if (anchorFile != null && leadFile != null &&
-            setOf(anchorFile.path, leadFile.path) == setOf(first.path, second.path)
+            setOf(anchorFile, leadFile) == setOf(first, second)
         ) {
             return anchorFile to leadFile
         }

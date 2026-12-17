@@ -99,6 +99,43 @@ class KtxDiffEditorStateTest : BasePlatformTestCase() {
         assertEquals("the unloaded side must keep its default capture", SideSelection(), after.right)
     }
 
+    fun testEditorSetStateKeepsPassedStateAsLastStateWhileSidesHaveNoTexture() {
+        // Regression (defect B): setState stores the passed state as the inheritable
+        // KtxDiffVirtualFile.lastState, but panel.restoreState then fires the onStateChanged
+        // echo storm (setSyncEnabled / applySelection), and every storm callback rewrites
+        // lastState with the current capture — for a side without a loaded texture that is the
+        // default capture (scale forced to 0.0, channel RGB, level 0), wiping the state that
+        // was just handed in. The transient "decode still running" window cannot be produced
+        // in this test harness (background decodes complete synchronously here), so this test
+        // pins the same echo wipe on the permanently texture-less side: broken files never
+        // load, which makes the wiped capture deterministic. Everything below is synchronous —
+        // the wipe happens inside the setState call on the same EDT turn.
+        val leftFile = addFile("broken-left.ktx", ByteArray(16))
+        val rightFile = addFile("broken-right.ktx", ByteArray(16))
+        val diffFile = KtxDiffVirtualFile(leftFile, rightFile)
+        val editor = KtxDiffFileEditor(project, diffFile)
+        tracked += editor
+        val panel = editor.panelOrNull()!!
+        assertTrue(
+            "the broken sides must have no texture, otherwise the preload race window applies",
+            panel.leftImageOrNull() == null && panel.rightImageOrNull() == null,
+        )
+
+        val target = KtxDiffEditorState(
+            left = SideSelection(level = 1, channel = "GREEN", scale = 2.5),
+            right = SideSelection(channel = "BLUE", scale = 3.5),
+            syncViews = false,
+        )
+        editor.setState(target)
+
+        assertEquals(
+            "setState must keep the passed state as the inheritance cache; the restoreState " +
+                "state-change echo must not overwrite it with the texture-less sides' default capture",
+            target,
+            diffFile.lastState,
+        )
+    }
+
     fun testEditorSetStateAfterLoadKeepsPendingScale() {
         val leftFile = addFile("mipped-left.ktx2", TestTextures.zstdKtx2(8, 8, gradient(8, 8), levels = 3))
         val rightFile = addFile("right.ktx2", TestTextures.zstdKtx2(16, 4, gradient(16, 4)))
@@ -269,6 +306,39 @@ class KtxDiffEditorStateTest : BasePlatformTestCase() {
         assertTrue("a fresh file pair must report default sync on", freshState.syncViews)
         assertEquals("a fresh file pair must report default selections", SideSelection(), freshState.left)
         assertEquals("a fresh file pair must report default selections", SideSelection(), freshState.right)
+    }
+
+    fun testApplySelectionWithZeroScaleFitsOnCacheHit() {
+        // Minor 4 regression: applySelection with scale <= 0 means fit, and that must win over
+        // the keepZoom path of a same-size cache hit in showCurrent.
+        val leftFile = addFile("fit-left.ktx2", TestTextures.zstdKtx2(8, 8, gradient(8, 8)))
+        val rightFile = addFile("fit-right.ktx2", TestTextures.zstdKtx2(16, 4, gradient(16, 4)))
+        val editor = createEditor(leftFile, rightFile)
+        val panel = editor.panelOrNull()!!
+        awaitBothSides(panel)
+        panel.setSize(1400, 800)
+        layoutRecursively(panel)
+
+        val canvas = panel.leftCanvas()
+        val leftSide = sidePanelsOf(panel).first { it.canvas === canvas }
+        val fitScale = canvas.currentScale
+        assertTrue("the loaded left canvas must have a fitted scale", fitScale > 0.0)
+        canvas.zoomIn()
+        canvas.zoomIn()
+        assertTrue(
+            "zooming in must change the scale, otherwise the test cannot observe the fit restore",
+            canvas.currentScale != fitScale,
+        )
+
+        // The same level/layer/face/slice hits the cache with the same image size -> keepZoom.
+        leftSide.applySelection(leftSide.captureSide().copy(scale = 0.0))
+
+        assertEquals(
+            "scale <= 0 must fit even on a same-size cache hit",
+            fitScale,
+            canvas.currentScale,
+            1e-6,
+        )
     }
 
     // ---------------------------------------------------------------- helpers

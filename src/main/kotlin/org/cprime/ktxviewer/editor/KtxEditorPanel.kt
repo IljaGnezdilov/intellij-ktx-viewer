@@ -80,8 +80,8 @@ class KtxEditorPanel(
     private var current: DecodedImage? = null
     private var currentScale: Double? = null
 
-    private val cache = object : LinkedHashMap<Long, DecodedImage>(4, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, DecodedImage>): Boolean {
+    private val cache = object : LinkedHashMap<DecodeKey, DecodedImage>(4, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<DecodeKey, DecodedImage>): Boolean {
             var total = 0L
             for (value in values) total += value.pixels.size * 4L
             return total > CACHE_BUDGET
@@ -298,7 +298,7 @@ class KtxEditorPanel(
             updatingUi = false
             currentScale = state.scale
         }
-        cache[key(level, layer(), face(), slice())] = image
+        cache[DecodeKey(level, layer(), face(), slice())] = image
         current = image
         pendingState = null
         showCurrent()
@@ -354,7 +354,7 @@ class KtxEditorPanel(
         val layer = layer()
         val face = face()
         val slice = slice()
-        val cached = cache[key(level, layer, face, slice)]
+        val cached = cache[DecodeKey(level, layer, face, slice)]
         if (cached != null) {
             val sameSize = current?.width == cached.width && current?.height == cached.height
             current = cached
@@ -382,7 +382,7 @@ class KtxEditorPanel(
                 val decoded = image
                 val error = failure
                 if (decoded != null) {
-                    cache[key(level, layer, face, slice)] = decoded
+                    cache[DecodeKey(level, layer, face, slice)] = decoded
                     current = decoded
                     showCurrent()
                     updateStatusForImage(decoded)
@@ -517,9 +517,6 @@ class KtxEditorPanel(
     private fun layer(): Int = layerCombo.selectedItem as? Int ?: 0
     private fun face(): Int = faceCombo.selectedItem as? Int ?: 0
     private fun slice(): Int = sliceCombo.selectedItem as? Int ?: 0
-
-    private fun key(level: Int, layer: Int, face: Int, slice: Int): Long =
-        (level.toLong() shl 30) or (layer.toLong() shl 20) or (face.toLong() shl 10) or slice.toLong()
 
     private fun selectValue(combo: JComboBox<*>, value: Any) {
         for (i in 0 until combo.itemCount) {

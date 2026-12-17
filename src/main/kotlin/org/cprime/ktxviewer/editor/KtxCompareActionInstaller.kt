@@ -2,6 +2,7 @@ package org.cprime.ktxviewer.editor
 
 import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.startup.ProjectActivity
 import java.util.concurrent.atomic.AtomicBoolean
@@ -29,6 +30,8 @@ class KtxCompareActionInstaller : ProjectActivity {
 
 private const val COMPARE_ACTION_ID = "CompareTwoFiles"
 
+private val LOG = Logger.getInstance(KtxCompareActionInstaller::class.java)
+
 private val compareActionInstalled = AtomicBoolean(false)
 
 internal fun installCompareAction() {
@@ -36,7 +39,13 @@ internal fun installCompareAction() {
     // replaceAction must run on the EDT, while project activities run off it.
     ApplicationManager.getApplication().invokeAndWait {
         val manager = ActionManager.getInstance()
-        val original = manager.getAction(COMPARE_ACTION_ID) ?: return@invokeAndWait
+        val original = manager.getAction(COMPARE_ACTION_ID)
+        if (original == null) {
+            // Let a later start try again instead of leaving Ctrl+D permanently unintercepted.
+            compareActionInstalled.set(false)
+            LOG.warn("Action $COMPARE_ACTION_ID not found; KTX compare is not installed")
+            return@invokeAndWait
+        }
         if (original is KtxCompareFilesAction) return@invokeAndWait
         manager.replaceAction(COMPARE_ACTION_ID, KtxCompareFilesAction(original))
     }

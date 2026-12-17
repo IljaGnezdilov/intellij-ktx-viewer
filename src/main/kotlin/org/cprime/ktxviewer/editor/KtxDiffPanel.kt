@@ -73,6 +73,7 @@ internal class KtxDiffPanel(
     private var updatingSyncUi = false
     private var settledSides = 0
     private var initialSyncDone = false
+    private var restoring = false
     private var disposed = false
 
     init {
@@ -93,8 +94,12 @@ internal class KtxDiffPanel(
         syncToggle.isSelected = state.syncViews
         addComponentListener(initialSyncListener)
 
-        leftSide.onStateChanged = { onStateChanged?.invoke() }
-        rightSide.onStateChanged = { onStateChanged?.invoke() }
+        leftSide.onStateChanged = { if (!restoring) onStateChanged?.invoke() }
+        rightSide.onStateChanged = { if (!restoring) onStateChanged?.invoke() }
+
+        // Showing a new image fits it silently (no onViewChanged), so re-sync the other side here.
+        leftSide.onImageShown = { if (sync.enabled) sync.syncFromLeft() }
+        rightSide.onImageShown = { if (sync.enabled) sync.syncFromRight() }
 
         // Registered before start() so no side can settle in between.
         leftSide.onFirstImageReady { onSideSettled() }
@@ -139,7 +144,7 @@ internal class KtxDiffPanel(
         syncToggle.isSelected = enabled
         updatingSyncUi = false
         if (enabled) sync.syncFromLeft()
-        onStateChanged?.invoke()
+        if (!restoring) onStateChanged?.invoke()
     }
 
     internal fun isSyncEnabled(): Boolean = sync.enabled
@@ -210,10 +215,16 @@ internal class KtxDiffPanel(
      * side's pending scale once the decoded image is shown.
      */
     fun restoreState(state: KtxDiffEditorState) {
-        setSyncEnabled(state.syncViews)
-        leftSide.applySelection(state.left)
-        rightSide.applySelection(state.right)
-        onStateChanged?.invoke()
+        // Suppress the state-change echo: it would rewrite lastState with the capture of sides
+        // that have not loaded their texture yet, wiping the state being restored.
+        restoring = true
+        try {
+            setSyncEnabled(state.syncViews)
+            leftSide.applySelection(state.left)
+            rightSide.applySelection(state.right)
+        } finally {
+            restoring = false
+        }
     }
 
     private fun captureSide(side: KtxDiffSidePanel): SideSelection {
@@ -237,6 +248,8 @@ internal class KtxDiffPanel(
         onStateChanged = null
         leftSide.onStateChanged = null
         rightSide.onStateChanged = null
+        leftSide.onImageShown = null
+        rightSide.onImageShown = null
         leftCanvas().onViewChanged = null
         rightCanvas().onViewChanged = null
         leftCanvas().onPixelHovered = null

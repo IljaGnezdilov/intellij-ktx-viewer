@@ -317,6 +317,93 @@ class KtxCompareTest : BasePlatformTestCase() {
         assertEquals("the right view must not move after sync is off", rightBefore.spanU, rightAfter.spanU, 1e-6)
     }
 
+    fun testMipChangeOnOneSideKeepsBothSidesInView() {
+        // Regression (defect A): changing the mip level on one side replaces its image silently
+        // (showImage/replaceImage never fire onViewChanged), so the panel's one-shot initial sync
+        // never re-runs and the two uvViews drift apart. With sync views on (the default), a mip
+        // change on one side must keep both sides' UV views aligned.
+        val leftFile = addFile("mip-left.ktx2", TestTextures.zstdKtx2(8, 8, gradient(8, 8), levels = 3))
+        val rightFile = addFile("two.KTX2", TestTextures.zstdKtx2(16, 4, gradient(16, 4)))
+        val editor = createDiffEditor(leftFile, rightFile)
+        val panel = editor.panelOrNull()!!
+        awaitBothSides(panel)
+        panel.setSize(1400, 800)
+        layoutRecursively(panel)
+        spinEventQueue(10)
+
+        assertTrue("sync must be enabled by default", panel.isSyncEnabled())
+        assertNotNull("the left canvas must have a UV view after layout", panel.leftCanvas().uvView())
+        assertNotNull("the right canvas must have a UV view after layout", panel.rightCanvas().uvView())
+        val leftBefore = panel.leftCanvas().uvView()!!
+        val rightBefore = panel.rightCanvas().uvView()!!
+        assertEquals("centerU must be in sync before the mip change", leftBefore.centerU, rightBefore.centerU, 1e-6)
+        assertEquals("centerV must be in sync before the mip change", leftBefore.centerV, rightBefore.centerV, 1e-6)
+        assertEquals("spanU must be in sync before the mip change", leftBefore.spanU, rightBefore.spanU, 1e-6)
+
+        // The real user path: the left side's mip combo, then the deferred decode of the new level.
+        val sides = sidePanelsOf(panel)
+        assertEquals("the diff panel must contain exactly two sides", 2, sides.size)
+        val leftSide = sides.first { it.canvas === panel.leftCanvas() }
+        val mip = comboOf(leftSide) { it.itemCount > 0 && it.getItemAt(0) !is Int && it.getItemAt(0) !is ChannelView }
+        assertTrue("the fixture must expose at least two mip levels", mip.itemCount >= 2)
+        mip.selectedIndex = 1
+        awaitCondition("the left side must finish decoding mip level 1") { panel.leftImageOrNull()?.width == 4 }
+
+        val left = panel.leftCanvas().uvView()
+        val right = panel.rightCanvas().uvView()
+        assertNotNull("the left canvas must keep a UV view after the mip change", left)
+        assertNotNull("the right canvas must keep a UV view after the mip change", right)
+        assertEquals(
+            "centerU must stay in sync after the left mip change",
+            left!!.centerU,
+            right!!.centerU,
+            1e-6,
+        )
+        assertEquals(
+            "centerV must stay in sync after the left mip change",
+            left.centerV,
+            right.centerV,
+            1e-6,
+        )
+        assertEquals(
+            "spanU must stay in sync after the left mip change",
+            left.spanU,
+            right.spanU,
+            1e-6,
+        )
+    }
+
+    fun testMipChangeOnOneSideDoesNotSyncWhenSyncOff() {
+        // Guard: with sync views off, a mip change on one side must leave the other side's view
+        // untouched; the sides are free to drift apart. (Regression guard, not red.)
+        val leftFile = addFile("mip-left.ktx2", TestTextures.zstdKtx2(8, 8, gradient(8, 8), levels = 3))
+        val rightFile = addFile("two.KTX2", TestTextures.zstdKtx2(16, 4, gradient(16, 4)))
+        val editor = createDiffEditor(leftFile, rightFile)
+        val panel = editor.panelOrNull()!!
+        awaitBothSides(panel)
+        panel.setSize(1400, 800)
+        layoutRecursively(panel)
+        spinEventQueue(10)
+
+        panel.setSyncEnabled(false)
+        assertFalse("sync must be disabled", panel.isSyncEnabled())
+        assertNotNull("the left canvas must have a UV view after layout", panel.leftCanvas().uvView())
+        assertNotNull("the right canvas must have a UV view after layout", panel.rightCanvas().uvView())
+
+        val sides = sidePanelsOf(panel)
+        val leftSide = sides.first { it.canvas === panel.leftCanvas() }
+        val mip = comboOf(leftSide) { it.itemCount > 0 && it.getItemAt(0) !is Int && it.getItemAt(0) !is ChannelView }
+        assertTrue("the fixture must expose at least two mip levels", mip.itemCount >= 2)
+        val rightBefore = panel.rightCanvas().uvView()!!
+        mip.selectedIndex = 1
+        awaitCondition("the left side must finish decoding mip level 1") { panel.leftImageOrNull()?.width == 4 }
+
+        val rightAfter = panel.rightCanvas().uvView()!!
+        assertEquals("the right view must not move while sync is off", rightBefore.centerU, rightAfter.centerU, 1e-6)
+        assertEquals("the right view must not move while sync is off", rightBefore.centerV, rightAfter.centerV, 1e-6)
+        assertEquals("the right view must not move while sync is off", rightBefore.spanU, rightAfter.spanU, 1e-6)
+    }
+
     // ---------------------------------------------------------------- state round-trip
 
     fun testStateRoundTripPerSideWithSyncOff() {

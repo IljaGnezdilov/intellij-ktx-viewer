@@ -73,6 +73,13 @@ internal class KtxDiffSidePanel(
      */
     var onStateChanged: (() -> Unit)? = null
 
+    /**
+     * Invoked after [showCurrent] has shown an image on the canvas (initial load, level/layer/
+     * face/slice decode, cache hit or channel switch). The panel re-syncs the other side from it
+     * because showing an image is silent for [ImageCanvas.onViewChanged].
+     */
+    var onImageShown: (() -> Unit)? = null
+
     private val cards = JPanel(CardLayout())
     private val mipCombo = JComboBox<LevelItem>()
     private val layerCombo = JComboBox<Int>()
@@ -91,15 +98,16 @@ internal class KtxDiffSidePanel(
     private var updatingUi = false
     private var disposed = false
     private var loadedOnce = false
-    private var lastRequestedKey: Long? = null
+    private var lastRequestedKey: DecodeKey? = null
     private var current: DecodedImage? = null
     private var firstReady = false
     private var readyCallback: (() -> Unit)? = null
     private var failureCallback: ((Throwable) -> Unit)? = null
     private var pendingScale: Double? = null
+    private var pendingFit = false
 
-    private val cache = object : LinkedHashMap<Long, DecodedImage>(4, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, DecodedImage>): Boolean {
+    private val cache = object : LinkedHashMap<DecodeKey, DecodedImage>(4, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<DecodeKey, DecodedImage>): Boolean {
             var total = 0L
             for (value in values) total += value.pixels.size * 4L
             return total > CACHE_BUDGET
@@ -117,21 +125,22 @@ internal class KtxDiffSidePanel(
             private var parsed: KtxTexture? = null
             private var failure: Throwable? = null
             private var image: DecodedImage? = null
-            private var selection = initial
+            private var selection: SideSelection? = null
 
             override fun run(indicator: ProgressIndicator) {
                 indicator.isIndeterminate = true
                 try {
+                    val requested = initial
                     val bytes = ApplicationManager.getApplication()
                         .runReadAction(Computable { file.contentsToByteArray() })
                     val texture = KtxReader.parse(bytes)
                     parsed = texture
                     val info = texture.info
-                    val level = initial.level.coerceIn(0, info.levelCount - 1)
-                    val layer = initial.layer.coerceIn(0, info.layers - 1)
-                    val face = initial.face.coerceIn(0, info.faces - 1)
+                    val level = requested.level.coerceIn(0, info.levelCount - 1)
+                    val layer = requested.layer.coerceIn(0, info.layers - 1)
+                    val face = requested.face.coerceIn(0, info.faces - 1)
                     val slices = info.levels.getOrNull(level)?.slices ?: 1
-                    val slice = initial.slice.coerceIn(0, slices - 1)
+                    val slice = requested.slice.coerceIn(0, slices - 1)
                     selection = SideSelection(level, layer, face, slice)
                     indicator.text = KtxViewerBundle.message("task.level", level)
                     image = TextureDecoder.decode(texture, level, layer, face, slice)
@@ -144,10 +153,11 @@ internal class KtxDiffSidePanel(
             override fun onSuccess() {
                 if (disposed) return
                 val texture = parsed
+                val selected = selection
                 val error = failure
                 val decoded = image
                 when {
-                    texture != null && decoded != null -> onLoaded(texture, decoded, selection)
+                    texture != null && decoded != null && selected != null -> onLoaded(texture, decoded, selected)
                     error != null -> showError(error)
                 }
             }
@@ -166,7 +176,7 @@ internal class KtxDiffSidePanel(
         selectValue(channelCombo, ChannelView.fromName(initial.channel))
         updatingUi = false
 
-        cache[key(selection.level, selection.layer, selection.face, selection.slice)] = image
+        cache[DecodeKey(selection.level, selection.layer, selection.face, selection.slice)] = image
         current = image
         showCurrent(initial.scale.takeIf { it > 0.0 })
         showCard(CARD_IMAGE)
@@ -210,6 +220,7 @@ internal class KtxDiffSidePanel(
         selectValue(channelCombo, ChannelView.fromName(selection.channel))
         updatingUi = false
         pendingScale = selection.scale.takeIf { it > 0.0 }
+        pendingFit = selection.scale <= 0.0
         requestDecode()
         onStateChanged?.invoke()
     }
@@ -405,7 +416,7 @@ internal class KtxDiffSidePanel(
         val layer = layer()
         val face = face()
         val slice = slice()
-        val requestedKey = key(level, layer, face, slice)
+        val requestedKey = DecodeKey(level, layer, face, slice)
         lastRequestedKey = requestedKey
         val cached = cache[requestedKey]
         if (cached != null) {
@@ -457,8 +468,10 @@ internal class KtxDiffSidePanel(
         val view = channelCombo.selectedItem as? ChannelView ?: ChannelView.RGB
         val buffered = ChannelRender.render(image.pixels, image.width, image.height, view)
         val effectiveScale = scale ?: pendingScale
+        val fitRequested = pendingFit
         pendingScale = null
-        if (keepZoom && effectiveScale == null &&
+        pendingFit = false
+        if (keepZoom && !fitRequested && effectiveScale == null &&
             canvas.imageWidth == image.width && canvas.imageHeight == image.height
         ) {
             canvas.replaceImage(buffered, image.pixels)
@@ -466,10 +479,12 @@ internal class KtxDiffSidePanel(
             canvas.showImage(buffered, image.pixels, effectiveScale)
         }
         onStateChanged?.invoke()
+        onImageShown?.invoke()
     }
 
     private fun showError(throwable: Throwable) {
         pendingScale = null
+        pendingFit = false
         val (title, text) = describeError(throwable)
         errorTitle.text = title
         errorText.text = text
@@ -487,9 +502,6 @@ internal class KtxDiffSidePanel(
     private fun face(): Int = faceCombo.selectedItem as? Int ?: 0
     private fun slice(): Int = sliceCombo.selectedItem as? Int ?: 0
 
-    private fun key(level: Int, layer: Int, face: Int, slice: Int): Long =
-        (level.toLong() shl 30) or (layer.toLong() shl 20) or (face.toLong() shl 10) or slice.toLong()
-
     private fun selectValue(combo: JComboBox<*>, value: Any) {
         for (i in 0 until combo.itemCount) {
             if (combo.getItemAt(i) == value) {
@@ -502,6 +514,7 @@ internal class KtxDiffSidePanel(
     override fun dispose() {
         disposed = true
         onStateChanged = null
+        onImageShown = null
         // canvas.onViewChanged/onPixelHovered are owned by KtxDiffPanel and must stay untouched.
         canvas.onZoomChanged = null
         readyCallback = null

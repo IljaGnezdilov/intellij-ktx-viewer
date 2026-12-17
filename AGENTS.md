@@ -239,7 +239,10 @@ Only when explicitly asked to release:
   `onViewChanged`. `onViewChanged` fires only for user/command view changes (pan, wheel, zoom
   buttons, fit, 1:1). The sync invariant is matching UV centre and `spanU`; the target scale is
   clamped into `[0.02, 32]`, so on a clamp the centre stays exact while the visible width may
-  diverge.
+  diverge. Because a mip/layer/face/slice change re-shows the image silently, the side reports
+  it through `KtxDiffSidePanel.onImageShown` and `KtxDiffPanel` re-runs
+  `syncFromLeft`/`syncFromRight` when Sync views is enabled, so both sides stay aligned
+  without user interaction.
 - `CompareTwoFiles` (Ctrl+D, "Compare File Paths") is replaced once per classloader by
   `KtxCompareFilesAction` through the public `ActionManager.replaceAction`, installed from
   `KtxCompareActionInstaller` (a `postStartupActivity`). It opens the comparison tab only for
