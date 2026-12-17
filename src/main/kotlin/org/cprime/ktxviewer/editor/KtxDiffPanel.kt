@@ -8,6 +8,7 @@ import com.intellij.util.ui.JBUI
 import org.cprime.ktxviewer.KtxViewerBundle
 import org.cprime.ktxviewer.decode.DecodedImage
 import org.cprime.ktxviewer.ui.ImageCanvas
+import org.cprime.ktxviewer.ui.KtxToggleButton
 import org.cprime.ktxviewer.ui.UvViewSync
 import java.awt.BorderLayout
 import java.awt.FlowLayout
@@ -17,20 +18,27 @@ import java.awt.event.ComponentEvent
 import javax.swing.JButton
 import javax.swing.JComponent
 import javax.swing.JPanel
-import javax.swing.JToggleButton
 import javax.swing.SwingUtilities
 
 /**
  * Side-by-side comparison of two textures: two independent [KtxDiffSidePanel]s and an optional
- * UV-based view synchronization. Lives as a card inside [KtxEditorPanel] (compare mode); the
- * single-view pipeline is untouched.
+ * UV-based view synchronization.
+ *
+ * Two modes share the panel:
+ * - the comparison tab ([KtxDiffFileEditor]) with [showBackButton] `true`: it offers the
+ *   "Single view" button wired to [onExit] and caches the captured state on
+ *   [KtxDiffVirtualFile.lastState] through [onStateChanged] so a new editor opened by split/move
+ *   inherits the selection; the provider never serializes the state, and two split copies keep
+ *   independent snapshots;
+ * - the platform diff tool ([KtxDiffTool]) with [showBackButton] `false`: the diff window owns the
+ *   tab, so the button is hidden and closing the tab is the only way back.
  */
-class KtxDiffPanel(
+internal class KtxDiffPanel(
     project: Project,
+    private val leftFile: VirtualFile,
     private val rightFile: VirtualFile,
-    leftFile: VirtualFile,
-    state: KtxEditorState,
-    private val silentFallback: Boolean,
+    state: KtxDiffEditorState = KtxDiffEditorState(),
+    showBackButton: Boolean = true,
 ) : JPanel(BorderLayout()), Disposable {
 
     /** Receives the hovered side's status text for the editor's status bar. */
@@ -39,43 +47,14 @@ class KtxDiffPanel(
     /** Invoked by the back-to-single-view button. */
     var onExit: (() -> Unit)? = null
 
-    /**
-     * Invoked when a side fails to load, only when [silentFallback] is true, at most once per
-     * panel. If a side has already failed synchronously — in headless test mode background tasks
-     * run to completion inside the constructor, before any listener can be attached — assigning
-     * this property fires the callback immediately; once delivered (from [onSideFailed] or from
-     * an earlier assignment) the flag permanently disarms the setter, and [dispose] disarms it
-     * too, so no assignment — before or after disposal — can fire it again.
-     */
-    var onSilentFallback: (() -> Unit)? = null
-        set(value) {
-            field = value
-            if (value != null && fallbackFired && !fallbackCallbackDelivered) {
-                fallbackCallbackDelivered = true
-                value.invoke()
-            }
-        }
+    /** Invoked whenever the view state visible in the UI changes (sync, selection, zoom). */
+    var onStateChanged: (() -> Unit)? = null
 
-    private val leftSide = KtxDiffSidePanel(
-        project,
-        leftFile,
-        SideSelection(state.level, state.layer, state.face, state.slice, state.channel, state.scale),
-    )
-    private val rightSide = KtxDiffSidePanel(
-        project,
-        rightFile,
-        SideSelection(
-            state.compareLevel,
-            state.compareLayer,
-            state.compareFace,
-            state.compareSlice,
-            state.compareChannel,
-            state.compareScale,
-        ),
-    )
+    private val leftSide = KtxDiffSidePanel(project, leftFile, state.left)
+    private val rightSide = KtxDiffSidePanel(project, rightFile, state.right)
     private val splitter = JBSplitter(false, 0.5f)
     private val sync = UvViewSync(leftSide.canvas, rightSide.canvas)
-    private val syncToggle = JToggleButton(KtxViewerBundle.message("compare.sync"))
+    private val syncToggle = KtxToggleButton(KtxViewerBundle.message("compare.sync"))
     private val sideALabel = KtxViewerBundle.message("compare.sideA")
     private val sideBLabel = KtxViewerBundle.message("compare.sideB")
 
@@ -94,12 +73,10 @@ class KtxDiffPanel(
     private var updatingSyncUi = false
     private var settledSides = 0
     private var initialSyncDone = false
-    private var fallbackFired = false
-    private var fallbackCallbackDelivered = false
     private var disposed = false
 
     init {
-        add(createToolbar(), BorderLayout.NORTH)
+        add(createToolbar(showBackButton), BorderLayout.NORTH)
 
         splitter.firstComponent = leftSide
         splitter.secondComponent = rightSide
@@ -113,22 +90,27 @@ class KtxDiffPanel(
         rightSide.canvas.onPixelHovered = { x, y, argb -> reportHover(sideBLabel, x, y, argb, rightSide) }
 
         sync.enabled = state.syncViews
-        syncToggle.isSelected = sync.enabled
+        syncToggle.isSelected = state.syncViews
         addComponentListener(initialSyncListener)
+
+        leftSide.onStateChanged = { onStateChanged?.invoke() }
+        rightSide.onStateChanged = { onStateChanged?.invoke() }
 
         // Registered before start() so no side can settle in between.
         leftSide.onFirstImageReady { onSideSettled() }
-        leftSide.onFailure { onSideFailed() }
+        leftSide.onFailure { onSideSettled() }
         rightSide.onFirstImageReady { onSideSettled() }
-        rightSide.onFailure { onSideFailed() }
+        rightSide.onFailure { onSideSettled() }
 
         leftSide.start()
         rightSide.start()
     }
 
+    val preferredFocus: JComponent get() = leftSide.canvas
+
     // ------------------------------------------------------------------ UI construction
 
-    private fun createToolbar(): JComponent {
+    private fun createToolbar(showBackButton: Boolean): JComponent {
         val panel = JPanel(FlowLayout(FlowLayout.LEFT, 6, 0))
         panel.border = JBUI.Borders.empty(4, 6)
 
@@ -138,11 +120,13 @@ class KtxDiffPanel(
         syncToggle.addActionListener { if (!updatingSyncUi) setSyncEnabled(syncToggle.isSelected) }
         panel.add(syncToggle)
 
-        val back = JButton(KtxViewerBundle.message("compare.back"))
-        back.isFocusable = false
-        back.margin = Insets(2, 8, 2, 8)
-        back.addActionListener { onExit?.invoke() }
-        panel.add(back)
+        if (showBackButton) {
+            val back = JButton(KtxViewerBundle.message("compare.back"))
+            back.isFocusable = false
+            back.margin = Insets(2, 8, 2, 8)
+            back.addActionListener { onExit?.invoke() }
+            panel.add(back)
+        }
 
         return panel
     }
@@ -155,6 +139,7 @@ class KtxDiffPanel(
         syncToggle.isSelected = enabled
         updatingSyncUi = false
         if (enabled) sync.syncFromLeft()
+        onStateChanged?.invoke()
     }
 
     internal fun isSyncEnabled(): Boolean = sync.enabled
@@ -162,17 +147,6 @@ class KtxDiffPanel(
     private fun onSideSettled() {
         settledSides++
         if (settledSides == 2) tryInitialSync()
-    }
-
-    private fun onSideFailed() {
-        if (silentFallback && !fallbackFired) {
-            fallbackFired = true
-            onSilentFallback?.let {
-                fallbackCallbackDelivered = true
-                it()
-            }
-        }
-        onSideSettled()
     }
 
     /**
@@ -223,25 +197,28 @@ class KtxDiffPanel(
 
     // ------------------------------------------------------------------ state and disposal
 
-    fun captureState(): KtxEditorState {
-        val left = leftSide.captureSide()
-        val right = rightSide.captureSide()
-        return KtxEditorState(
-            level = left.level,
-            layer = left.layer,
-            face = left.face,
-            slice = left.slice,
-            channel = left.channel,
-            scale = leftCanvas().currentScale.takeIf { leftImageOrNull() != null } ?: 0.0,
-            comparePath = rightFile.path,
-            compareLevel = right.level,
-            compareLayer = right.layer,
-            compareFace = right.face,
-            compareSlice = right.slice,
-            compareChannel = right.channel,
-            compareScale = rightCanvas().currentScale.takeIf { rightImageOrNull() != null } ?: 0.0,
-            syncViews = isSyncEnabled(),
-        )
+    fun captureState(): KtxDiffEditorState = KtxDiffEditorState(
+        left = captureSide(leftSide),
+        right = captureSide(rightSide),
+        syncViews = isSyncEnabled(),
+    )
+
+    /**
+     * Restores the comparison state: the sync toggle and both sides' selections. A side selection
+     * applied before that side has loaded its texture becomes its initial selection; after loading
+     * it updates the side's controls, requests the decode and applies the saved scale through the
+     * side's pending scale once the decoded image is shown.
+     */
+    fun restoreState(state: KtxDiffEditorState) {
+        setSyncEnabled(state.syncViews)
+        leftSide.applySelection(state.left)
+        rightSide.applySelection(state.right)
+        onStateChanged?.invoke()
+    }
+
+    private fun captureSide(side: KtxDiffSidePanel): SideSelection {
+        val selection = side.captureSide()
+        return if (side.currentImageOrNull() != null) selection else selection.copy(scale = 0.0)
     }
 
     internal fun leftImageOrNull(): DecodedImage? = leftSide.currentImageOrNull()
@@ -257,10 +234,9 @@ class KtxDiffPanel(
         disposed = true
         onStatusText = null
         onExit = null
-        // Permanently disarm the fallback setter: a callback assigned to a disposed panel (the
-        // side may have failed synchronously in the constructor) must never fire.
-        fallbackCallbackDelivered = true
-        onSilentFallback = null
+        onStateChanged = null
+        leftSide.onStateChanged = null
+        rightSide.onStateChanged = null
         leftCanvas().onViewChanged = null
         rightCanvas().onViewChanged = null
         leftCanvas().onPixelHovered = null

@@ -56,11 +56,22 @@ internal data class SideSelection(
 internal class KtxDiffSidePanel(
     private val project: Project,
     private val file: VirtualFile,
-    private val initial: SideSelection = SideSelection(),
+    initial: SideSelection = SideSelection(),
 ) : JPanel(BorderLayout()), Disposable {
+
+    @Volatile
+    private var initial: SideSelection = initial
 
     /** The canvas showing this side's decoded texture. */
     val canvas = ImageCanvas()
+
+    /**
+     * Invoked whenever the displayed selection or zoom changes: user combo/zoom actions, and the
+     * programmatic updates in [onLoaded], [applySelection] and [showCurrent]. Combo listeners
+     * stay suppressed while `updatingUi` is true, so programmatic updates report directly from
+     * those methods instead of through the listeners.
+     */
+    var onStateChanged: (() -> Unit)? = null
 
     private val cards = JPanel(CardLayout())
     private val mipCombo = JComboBox<LevelItem>()
@@ -85,6 +96,7 @@ internal class KtxDiffSidePanel(
     private var firstReady = false
     private var readyCallback: (() -> Unit)? = null
     private var failureCallback: ((Throwable) -> Unit)? = null
+    private var pendingScale: Double? = null
 
     private val cache = object : LinkedHashMap<Long, DecodedImage>(4, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, DecodedImage>): Boolean {
@@ -159,12 +171,47 @@ internal class KtxDiffSidePanel(
         showCurrent(initial.scale.takeIf { it > 0.0 })
         showCard(CARD_IMAGE)
         loadedOnce = true
+        onStateChanged?.invoke()
         if (!firstReady) {
             firstReady = true
             val callback = readyCallback
             readyCallback = null
             callback?.invoke()
         }
+    }
+
+    /**
+     * Applies a restored selection. Before the texture has loaded it only records the selection
+     * in [initial], which the background load picks up; once loaded it pushes the selection into
+     * the combos (rebuilding the slice combo when the mip level changes) and requests the decode,
+     * with the saved scale kept in [pendingScale] until the decoded image is shown.
+     */
+    fun applySelection(selection: SideSelection) {
+        if (disposed) return
+        val texture = texture
+        if (texture == null) {
+            initial = selection
+            onStateChanged?.invoke()
+            return
+        }
+        val info = texture.info
+        val level = selection.level.coerceIn(0, info.levelCount - 1)
+        val layer = selection.layer.coerceIn(0, info.layers - 1)
+        val face = selection.face.coerceIn(0, info.faces - 1)
+        val slices = info.levels.getOrNull(level)?.slices ?: 1
+        val slice = selection.slice.coerceIn(0, slices - 1)
+        updatingUi = true
+        mipCombo.selectedIndex = level
+        sliceCombo.removeAllItems()
+        for (i in 0 until slices) sliceCombo.addItem(i)
+        selectValue(layerCombo, layer)
+        selectValue(faceCombo, face)
+        selectValue(sliceCombo, slice)
+        selectValue(channelCombo, ChannelView.fromName(selection.channel))
+        updatingUi = false
+        pendingScale = selection.scale.takeIf { it > 0.0 }
+        requestDecode()
+        onStateChanged?.invoke()
     }
 
     /** The decoded image currently shown, `null` while loading or on error. */
@@ -211,11 +258,11 @@ internal class KtxDiffSidePanel(
         selectionRow.add(mipCombo)
 
         layerCombo.isFocusable = false
-        layerCombo.addActionListener { if (!updatingUi) requestDecode() }
+        layerCombo.addActionListener { if (!updatingUi) { requestDecode(); onStateChanged?.invoke() } }
         faceCombo.isFocusable = false
-        faceCombo.addActionListener { if (!updatingUi) requestDecode() }
+        faceCombo.addActionListener { if (!updatingUi) { requestDecode(); onStateChanged?.invoke() } }
         sliceCombo.isFocusable = false
-        sliceCombo.addActionListener { if (!updatingUi) requestDecode() }
+        sliceCombo.addActionListener { if (!updatingUi) { requestDecode(); onStateChanged?.invoke() } }
         for (part in listOf(layerLabel, layerCombo, faceLabel, faceCombo, sliceLabel, sliceCombo)) {
             part.isVisible = false
             selectionRow.add(part)
@@ -237,7 +284,12 @@ internal class KtxDiffSidePanel(
                 return this
             }
         }
-        channelCombo.addActionListener { if (!updatingUi) showCurrent(null, keepZoom = true) }
+        channelCombo.addActionListener {
+            if (!updatingUi) {
+                showCurrent(null, keepZoom = true)
+                onStateChanged?.invoke()
+            }
+        }
         selectionRow.add(channelCombo)
 
         val zoomRow = JPanel(FlowLayout(FlowLayout.LEFT, 6, 0))
@@ -266,6 +318,7 @@ internal class KtxDiffSidePanel(
         // The side owns only the zoom label; onViewChanged/onPixelHovered belong to KtxDiffPanel.
         canvas.onZoomChanged = { scale ->
             zoomLabel.text = KtxViewerBundle.message("zoom.percent", (scale * 100).roundToInt())
+            onStateChanged?.invoke()
         }
 
         cards.add(createLoadingCard(), CARD_LOADING)
@@ -343,6 +396,7 @@ internal class KtxDiffSidePanel(
         selectValue(sliceCombo, previous.coerceAtMost(slices - 1))
         updatingUi = false
         requestDecode()
+        onStateChanged?.invoke()
     }
 
     private fun requestDecode() {
@@ -402,22 +456,27 @@ internal class KtxDiffSidePanel(
         val image = current ?: return
         val view = channelCombo.selectedItem as? ChannelView ?: ChannelView.RGB
         val buffered = ChannelRender.render(image.pixels, image.width, image.height, view)
-        if (keepZoom && canvas.imageWidth == image.width && canvas.imageHeight == image.height) {
+        val effectiveScale = scale ?: pendingScale
+        pendingScale = null
+        if (keepZoom && effectiveScale == null &&
+            canvas.imageWidth == image.width && canvas.imageHeight == image.height
+        ) {
             canvas.replaceImage(buffered, image.pixels)
         } else {
-            canvas.showImage(buffered, image.pixels, scale)
+            canvas.showImage(buffered, image.pixels, effectiveScale)
         }
+        onStateChanged?.invoke()
     }
 
     private fun showError(throwable: Throwable) {
+        pendingScale = null
         val (title, text) = describeError(throwable)
         errorTitle.text = title
         errorText.text = text
         errorText.caretPosition = 0
         showCard(CARD_ERROR)
         // After the first successful load a failure is a per-level decode error (the user moved
-        // to another mip/face/slice); it gets the side's error card but must not tear down the
-        // whole compare session via the silent fallback.
+        // to another mip/face/slice); it gets the side's error card only.
         if (!loadedOnce) failureCallback?.invoke(throwable)
     }
 
@@ -442,6 +501,7 @@ internal class KtxDiffSidePanel(
 
     override fun dispose() {
         disposed = true
+        onStateChanged = null
         // canvas.onViewChanged/onPixelHovered are owned by KtxDiffPanel and must stay untouched.
         canvas.onZoomChanged = null
         readyCallback = null

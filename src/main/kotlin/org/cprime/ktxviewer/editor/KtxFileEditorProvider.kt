@@ -16,7 +16,8 @@ import org.cprime.ktxviewer.KtxFileType
 class KtxFileEditorProvider : FileEditorProvider, DumbAware {
 
     override fun accept(project: Project, file: VirtualFile): Boolean =
-        !file.isDirectory &&
+        file !is KtxDiffVirtualFile &&
+            !file.isDirectory &&
             (file.fileType === KtxFileType.INSTANCE || isTextureExtension(file.extension))
 
     override fun createEditor(project: Project, file: VirtualFile): FileEditor = KtxFileEditor(project, file)

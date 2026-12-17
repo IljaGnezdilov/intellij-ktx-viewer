@@ -1,47 +1,55 @@
 package org.cprime.ktxviewer.editor
 
+import com.intellij.openapi.Disposable
+import com.intellij.openapi.fileEditor.FileEditorManager
+import com.intellij.openapi.fileEditor.FileEditorProvider
+import com.intellij.openapi.fileEditor.FileEditorStateLevel
+import com.intellij.openapi.fileEditor.OpenFileDescriptor
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.testFramework.PlatformTestUtil
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
+import com.intellij.ui.components.JBLabel
 import org.cprime.ktxviewer.KtxViewerBundle
 import org.cprime.ktxviewer.TestTextures
 import org.cprime.ktxviewer.decode.DecodedImage
 import org.cprime.ktxviewer.ui.ChannelView
-import org.cprime.ktxviewer.ui.ImageCanvas
+import java.awt.BorderLayout
+import java.awt.CardLayout
+import java.awt.Component
+import java.awt.Container
+import java.awt.image.BufferedImage
 import java.io.File
 import java.nio.file.Files
+import javax.imageio.ImageIO
 import javax.swing.JButton
 import javax.swing.JComboBox
+import javax.swing.JPanel
+import javax.swing.JTextArea
 import javax.swing.JToggleButton
 import javax.swing.SwingUtilities
 
 /**
- * Acceptance tests for the compare mode of [KtxEditorPanel], written black-box against the
- * internal hooks `startCompare` / `exitCompare` / `isComparing` / `diffPanelOrNull` and the
- * existing [KtxDiffPanel] API.
+ * Acceptance tests for texture comparison in its own tab: [KtxDiffFileEditor] / [KtxDiffPanel]
+ * over the synthetic [KtxDiffVirtualFile], with the state carried by [KtxDiffEditorState].
  *
- * Contract under test (from the architect's plan):
- * - `startCompare(other)` returns false without side effects when the main texture is not loaded,
- *   `other` is the panel's own file, a directory, an invalid file or has a non ktx/ktx2 extension
- *   (case insensitive); it returns true and activates the diff card otherwise, the single view
- *   survives, decoding of both sides is asynchronous and a re-entry while comparing is false.
- * - `exitCompare()` is idempotent and returns to a living single view with `comparePath == ""`.
- * - In compare mode `captureState()` is [KtxDiffPanel.captureState] and `restoreState` reopens the
- *   diff for a valid compare path, falling back silently to the single view otherwise.
- * - UV sync: off by default; when on, both canvases share one UV view and scale proportionally to
- *   their image sizes; when off, one side no longer drags the other.
+ * Contract under test:
+ * - A new comparison decodes both sides independently; the status line receives the hover
+ *   summaries and pixel values of either side.
+ * - Sync views is on by default for a new comparison and a restored `syncViews=false` stays off;
+ *   the toolbar toggle drives the real UV sync wiring; the back button invokes the exit callback
+ *   and, through the host tab, closes the comparison tab and activates the left texture.
+ * - `captureState` / `restoreState` round-trip level, layer, face, slice, channel, scale per side
+ *   and `syncViews`; a restore works both before a side has loaded (the `initial` selection) and
+ *   after it has loaded (UI + decode, with the saved scale applied when the image is shown).
+ * - A broken side shows its own error card while the comparison panel stays alive.
+ * - Dispose is safe before/after decode and twice in a row; the panel paints offscreen and the
+ *   render is written to `build/reports/render/compare.png`.
  */
 class KtxCompareTest : BasePlatformTestCase() {
 
     private lateinit var tempDir: File
-    private val trackedEditors = mutableListOf<KtxFileEditor>()
-
-    /** The main (left) file of the most recent compare session. */
-    private lateinit var mainFile: VirtualFile
-
-    /** The compare (right) file of the most recent [openReadyCompare] session. */
-    private lateinit var compareFile: VirtualFile
+    private val tracked = mutableListOf<Disposable>()
 
     override fun setUp() {
         super.setUp()
@@ -51,127 +59,247 @@ class KtxCompareTest : BasePlatformTestCase() {
     override fun tearDown() {
         try {
             // Disposing twice must be safe; tests that dispose explicitly rely on this too.
-            trackedEditors.forEach { it.dispose() }
+            tracked.forEach { it.dispose() }
             tempDir.deleteRecursively()
         } finally {
             super.tearDown()
         }
     }
 
-    // ---------------------------------------------------------------- startCompare guards
+    // ---------------------------------------------------------------- decoding and status
 
-    fun testStartCompareRejectsInvalidTargets() {
-        mainFile = addFile("base.ktx", TestTextures.rgba8(8, 8, gradient(8, 8)))
-        val panel = panelOf(createEditor(mainFile))
-        awaitSingle(panel)
-
-        assertFalse("the panel's own file must be rejected", panel.startCompare(mainFile))
-        assertNoCompare(panel)
-
-        assertFalse("a non texture extension must be rejected", panel.startCompare(addFile("note.txt", ByteArray(8))))
-        assertNoCompare(panel)
-
-        assertFalse("a directory must be rejected", panel.startCompare(addDirectory("adir")))
-        assertNoCompare(panel)
-
-        val goneIo = File(tempDir, "gone.ktx2")
-        goneIo.writeBytes(TestTextures.zstdKtx2(16, 4, gradient(16, 4)))
-        val gone = LocalFileSystem.getInstance().refreshAndFindFileByIoFile(goneIo)
-            ?: error("cannot create gone.ktx2")
-        assertTrue("the invalid-file fixture must be invalidatable", invalidate(gone, goneIo))
-        assertFalse("an invalid file must be rejected", panel.startCompare(gone))
-        assertNoCompare(panel)
-    }
-
-    fun testStartCompareBeforeMainTextureLoadsIsRejected() {
-        // Garbage bytes can never parse, so `texture` stays null for the whole test and the
-        // rejection is deterministic regardless of background task scheduling.
-        val brokenMain = addFile("broken-main.ktx", ByteArray(16))
-        val panel = panelOf(createEditor(brokenMain))
-        val right = addFile("two.ktx2", TestTextures.zstdKtx2(16, 4, gradient(16, 4)))
-
-        assertFalse("compare must not start without a loaded main texture", panel.startCompare(right))
-        assertFalse("compare mode must stay inactive", panel.isComparing())
-        assertNull("no diff panel must exist", panel.diffPanelOrNull())
-    }
-
-    fun testStartCompareAcceptsUppercaseExtensionAndRejectsReentry() {
-        mainFile = addFile("base.ktx", TestTextures.rgba8(8, 8, gradient(8, 8)))
-        val right = addFile("two.KTX2", TestTextures.zstdKtx2(16, 4, gradient(16, 4)))
-        val panel = panelOf(createEditor(mainFile))
-        awaitSingle(panel)
-
-        assertTrue("an uppercase .KTX2 target must be accepted", panel.startCompare(right))
-        assertTrue("compare mode must report active", panel.isComparing())
-        assertNotNull("the diff panel must exist", panel.diffPanelOrNull())
-
-        assertFalse("a repeated startCompare while comparing must be rejected", panel.startCompare(right))
-        assertTrue("compare mode must stay active after the rejected re-entry", panel.isComparing())
-        assertNotNull("the diff panel must stay", panel.diffPanelOrNull())
-        assertNotNull("the single view must survive compare mode", panel.currentImageOrNull())
-    }
-
-    // ---------------------------------------------------------------- decoding
-
-    fun testCompareDecodesBothSides() {
-        val mainPixels = gradient(8, 8)
-        mainFile = addFile("base.ktx", TestTextures.rgba8(8, 8, mainPixels))
+    fun testDecodesBothSidesInDiffTab() {
+        val leftPixels = gradient(8, 8)
         val rightPixels = gradient(16, 4)
-        val right = addFile("two.KTX2", TestTextures.zstdKtx2(16, 4, rightPixels))
-        val panel = panelOf(createEditor(mainFile))
-        awaitSingle(panel)
+        val fixture = openReadyDiff()
 
-        assertTrue("startCompare must accept a valid target", panel.startCompare(right))
-        val diff = awaitBothSides(panel)
+        val left = fixture.panel.leftImageOrNull()!!
+        assertEquals("the left side must show base.ktx", 8, left.width)
+        assertEquals("the left side must show base.ktx", 8, left.height)
+        assertTrue("the left pixels must match base.ktx", left.pixels.contentEquals(leftPixels))
 
-        val leftImage = diff.leftImageOrNull()!!
-        assertEquals("the left side must show base.ktx", 8, leftImage.width)
-        assertEquals("the left side must show base.ktx", 8, leftImage.height)
-        assertTrue("the left pixels must match base.ktx", leftImage.pixels.contentEquals(mainPixels))
+        val right = fixture.panel.rightImageOrNull()!!
+        assertEquals("the right side must show two.KTX2", 16, right.width)
+        assertEquals("the right side must show two.KTX2", 4, right.height)
+        assertTrue("the right pixels must match two.KTX2", right.pixels.contentEquals(rightPixels))
 
-        val rightImage = diff.rightImageOrNull()!!
-        assertEquals("the right side must show two.KTX2", 16, rightImage.width)
-        assertEquals("the right side must show two.KTX2", 4, rightImage.height)
-        assertTrue("the right pixels must match two.KTX2", rightImage.pixels.contentEquals(rightPixels))
+        assertEquals("the editor must expose the diff editor state",
+            KtxDiffEditorState::class, fixture.editor.getState(FileEditorStateLevel.FULL)::class)
 
-        val single = panel.currentImageOrNull()
-        assertNotNull("the single view must survive compare mode", single)
-        assertEquals("the single view must still show base.ktx", 8, single!!.width)
-        assertEquals("the single view must still show base.ktx", 8, single.height)
+        val statusLabel = (fixture.editor.component.layout as BorderLayout)
+            .getLayoutComponent(BorderLayout.SOUTH) as JBLabel
+
+        fixture.panel.leftCanvas().onPixelHovered?.invoke(-1, -1, 0)
+        val summary = KtxViewerBundle.message("size.format", left.width, left.height) + "  " +
+            KtxViewerBundle.message(if (left.isOpaque) "status.opaque" else "status.alpha")
+        assertEquals(
+            "leaving the left canvas must show the left side summary in the status line",
+            KtxViewerBundle.message(
+                "status.sideSummary",
+                KtxViewerBundle.message("compare.sideA"),
+                summary,
+            ),
+            statusLabel.text,
+        )
+
+        val argb = rightPixels[2 * 16 + 1]
+        fixture.panel.rightCanvas().onPixelHovered?.invoke(1, 2, argb)
+        assertEquals(
+            "hovering a right-side texel must show its pixel values in the status line",
+            KtxViewerBundle.message(
+                "status.pixelSide",
+                KtxViewerBundle.message("compare.sideB"),
+                1,
+                2,
+                (argb ushr 16) and 0xFF,
+                (argb ushr 8) and 0xFF,
+                argb and 0xFF,
+                (argb ushr 24) and 0xFF,
+            ),
+            statusLabel.text,
+        )
     }
 
-    // ---------------------------------------------------------------- sync
+    // ---------------------------------------------------------------- sync defaults
 
-    fun testSyncKeepsBothSidesInView() {
-        val (unusedEditor, panel) = openReadyCompare()
-        val diff = panel.diffPanelOrNull()!!
-        assertFalse("sync must default to off", diff.isSyncEnabled())
+    fun testSyncDefaultsOnForNewComparison() {
+        val state = KtxDiffEditorState()
+        assertTrue("a new comparison state must default to sync on", state.syncViews)
 
+        val fixture = openReadyDiff()
+        assertTrue("a new comparison must have sync enabled", fixture.panel.isSyncEnabled())
+        val (toggle, _) = diffToolbarControls(fixture.panel)
+        assertTrue("the sync toggle must start selected", toggle.isSelected)
+    }
+
+    fun testRestoredSyncOffStaysOff() {
+        val fixture = openReadyDiff()
+        fixture.editor.setState(KtxDiffEditorState(syncViews = false))
+        assertFalse("a restored syncViews=false must keep sync off", fixture.panel.isSyncEnabled())
+        val (toggle, _) = diffToolbarControls(fixture.panel)
+        assertFalse("the sync toggle must reflect the restored off state", toggle.isSelected)
+    }
+
+    fun testDiffToolbarToggleDrivesSyncAndBackInvokesExit() {
+        val fixture = openReadyDiff()
+        val panel = fixture.panel
         panel.setSize(1400, 800)
         layoutRecursively(panel)
-        assertNotNull("the left canvas must have a UV view after layout", diff.leftCanvas().uvView())
-        assertNotNull("the right canvas must have a UV view after layout", diff.rightCanvas().uvView())
+        spinEventQueue(5)
 
-        diff.setSyncEnabled(true)
-        assertTrue("sync must be enabled", diff.isSyncEnabled())
+        var exited = false
+        panel.onExit = { exited = true }
 
-        diff.leftCanvas().zoomIn()
-        val leftView = diff.leftCanvas().uvView()!!
-        val rightView = diff.rightCanvas().uvView()!!
+        val (toggle, back) = diffToolbarControls(panel)
+        assertTrue("sync must start enabled", panel.isSyncEnabled())
+        assertTrue("the sync toggle must start selected", toggle.isSelected)
+
+        toggle.doClick()
+        assertFalse("clicking the sync toggle must disable sync", panel.isSyncEnabled())
+        assertFalse("the toggle must reflect the disabled state", toggle.isSelected)
+
+        val rightBefore = panel.rightCanvas().uvView()!!
+        panel.leftCanvas().zoomIn()
+        val rightAfterOff = panel.rightCanvas().uvView()!!
+        assertEquals("the right view must not move while sync is off", rightBefore.centerU, rightAfterOff.centerU, 1e-6)
+        assertEquals("the right view must not move while sync is off", rightBefore.centerV, rightAfterOff.centerV, 1e-6)
+        assertEquals("the right view must not move while sync is off", rightBefore.spanU, rightAfterOff.spanU, 1e-6)
+
+        toggle.doClick()
+        assertTrue("a second click must re-enable sync", panel.isSyncEnabled())
+        assertTrue("the toggle must reflect the enabled state", toggle.isSelected)
+
+        // The control must drive the real sync wiring, not just flip a flag.
+        panel.leftCanvas().zoomIn()
+        val leftView = panel.leftCanvas().uvView()!!
+        val rightView = panel.rightCanvas().uvView()!!
+        assertEquals("with sync on, zooming the left side must move the right one",
+            leftView.centerU, rightView.centerU, 1e-6)
+        assertEquals("with sync on, zooming the left side must move the right one",
+            leftView.centerV, rightView.centerV, 1e-6)
+        assertEquals("with sync on, zooming the left side must move the right one",
+            leftView.spanU, rightView.spanU, 1e-6)
+
+        back.doClick()
+        assertTrue("the back button must invoke the exit callback", exited)
+    }
+
+    fun testPanelWithoutBackButtonKeepsSyncAndHidesExitButton() {
+        // The VCS diff tool embeds the panel with showBackButton = false: the Single view button
+        // (compare.back) must not exist in the diff context, while the sync toggle keeps driving
+        // the real UV wiring.
+        val left = addFile("no-back-left.ktx", TestTextures.rgba8(8, 8, gradient(8, 8)))
+        val right = addFile("no-back-right.ktx2", TestTextures.zstdKtx2(16, 4, gradient(16, 4)))
+        val panel = KtxDiffPanel(project, left, right, KtxDiffEditorState(), showBackButton = false)
+        tracked += panel
+        awaitBothSides(panel)
+        panel.setSize(1400, 800)
+        layoutRecursively(panel)
+        spinEventQueue(5)
+
+        val toolbar = panel.components.firstOrNull() as? Container
+            ?: error("the diff panel must start with a toolbar container")
+        val toggles = toolbar.components.filterIsInstance<JToggleButton>()
+        val buttons = toolbar.components.filterIsInstance<JButton>()
+        assertEquals("the no-back toolbar must hold exactly one sync toggle", 1, toggles.size)
+        assertEquals("the no-back panel must not create the Single view button", 0, buttons.size)
+        val toggle = toggles.single()
+        assertEquals(
+            "the toggle must carry the compare.sync label",
+            KtxViewerBundle.message("compare.sync"),
+            toggle.text,
+        )
+        assertTrue("sync must start enabled", panel.isSyncEnabled())
+        assertTrue("the sync toggle must start selected", toggle.isSelected)
+
+        // Real clicks drive the sync wiring, not a property set.
+        assertNotNull("the left canvas must have a UV view after layout", panel.leftCanvas().uvView())
+        panel.leftCanvas().zoomIn()
+        val leftView = panel.leftCanvas().uvView()!!
+        val rightView = panel.rightCanvas().uvView()!!
+        assertEquals("with sync on, zooming the left side must move the right one",
+            leftView.centerU, rightView.centerU, 1e-6)
+        assertEquals("with sync on, zooming the left side must move the right one",
+            leftView.centerV, rightView.centerV, 1e-6)
+        assertEquals("with sync on, zooming the left side must move the right one",
+            leftView.spanU, rightView.spanU, 1e-6)
+
+        toggle.doClick()
+        assertFalse("clicking the sync toggle must disable sync", panel.isSyncEnabled())
+        assertFalse("the toggle must reflect the disabled state", toggle.isSelected)
+
+        val rightBefore = panel.rightCanvas().uvView()!!
+        panel.leftCanvas().zoomIn()
+        val rightAfter = panel.rightCanvas().uvView()!!
+        assertEquals("the right view must not move while sync is off", rightBefore.centerU, rightAfter.centerU, 1e-6)
+        assertEquals("the right view must not move while sync is off", rightBefore.centerV, rightAfter.centerV, 1e-6)
+        assertEquals("the right view must not move while sync is off", rightBefore.spanU, rightAfter.spanU, 1e-6)
+
+        toggle.doClick()
+        assertTrue("a second click must re-enable sync", panel.isSyncEnabled())
+        assertTrue("the toggle must reflect the enabled state", toggle.isSelected)
+    }
+
+    fun testBackButtonClosesDiffTabAndOpensLeftTexture() {
+        val left = addFile("anchor.ktx", TestTextures.rgba8(8, 8, gradient(8, 8)))
+        val right = addFile("other.ktx2", TestTextures.zstdKtx2(16, 4, gradient(16, 4)))
+        val diffFile = KtxDiffVirtualFile(left, right)
+        val manager = FileEditorManager.getInstance(project)
+        // The test editor manager looks the provider up from the file's user data instead of the
+        // FileEditorProvider extension point.
+        diffFile.putUserData(FileEditorProvider.KEY, KtxDiffFileEditorProvider())
+        left.putUserData(FileEditorProvider.KEY, KtxFileEditorProvider())
+
+        OpenFileDescriptor(project, diffFile).navigate(true)
+        val editors = manager.getEditors(diffFile)
+        assertEquals("the diff file must open exactly one editor", 1, editors.size)
+        val editor = editors.single() as KtxDiffFileEditor
+        val panel = editor.panelOrNull()!!
+        awaitBothSides(panel)
+        panel.setSize(1400, 800)
+        layoutRecursively(panel)
+
+        val (_, back) = diffToolbarControls(panel)
+        back.doClick()
+
+        PlatformTestUtil.waitWithEventsDispatching(
+            { "the back button must close the comparison tab and open the left texture" },
+            { manager.getEditors(diffFile).isEmpty() && manager.getEditors(left).isNotEmpty() },
+            20,
+        )
+        assertEquals("the comparison tab must be closed", 0, manager.getEditors(diffFile).size)
+        assertTrue("the left texture tab must be open", manager.getEditors(left).isNotEmpty())
+        manager.closeFile(left)
+    }
+
+    // ---------------------------------------------------------------- UV sync in the new panel
+
+    fun testUvSyncKeepsBothSidesInView() {
+        val fixture = openReadyDiff()
+        val panel = fixture.panel
+        panel.setSize(1400, 800)
+        layoutRecursively(panel)
+        spinEventQueue(10)
+
+        assertTrue("sync must be enabled by default", panel.isSyncEnabled())
+        assertNotNull("the left canvas must have a UV view after layout", panel.leftCanvas().uvView())
+        assertNotNull("the right canvas must have a UV view after layout", panel.rightCanvas().uvView())
+
+        panel.leftCanvas().zoomIn()
+        val leftView = panel.leftCanvas().uvView()!!
+        val rightView = panel.rightCanvas().uvView()!!
         assertEquals("centerU must stay in sync", leftView.centerU, rightView.centerU, 1e-6)
         assertEquals("centerV must stay in sync", leftView.centerV, rightView.centerV, 1e-6)
         assertEquals("spanU must stay in sync", leftView.spanU, rightView.spanU, 1e-6)
 
         // One UV span over two different image widths: both sides must show the same number of
-        // pixels across the viewport, i.e. scaleLeft/scaleRight == (viewportLeft/widthLeft) /
-        // (viewportRight/widthRight). With equal viewport widths this is exactly the image width
-        // ratio (smaller image drawn proportionally larger).
-        val leftImage = diff.leftImageOrNull()!!
-        val rightImage = diff.rightImageOrNull()!!
+        // pixels across the viewport, i.e. the canvas scale ratio mirrors the image width ratio.
+        val leftImage = panel.leftImageOrNull()!!
+        val rightImage = panel.rightImageOrNull()!!
         val expectedRatio =
-            (diff.leftCanvas().width.toDouble() * rightImage.width) /
-                (diff.rightCanvas().width.toDouble() * leftImage.width)
-        val actualRatio = diff.leftCanvas().currentScale / diff.rightCanvas().currentScale
+            (panel.leftCanvas().width.toDouble() * rightImage.width) /
+                (panel.rightCanvas().width.toDouble() * leftImage.width)
+        val actualRatio = panel.leftCanvas().currentScale / panel.rightCanvas().currentScale
         assertEquals(
             "with sync on, the canvas scales must mirror the image sizes",
             expectedRatio,
@@ -179,230 +307,37 @@ class KtxCompareTest : BasePlatformTestCase() {
             1e-6,
         )
 
-        diff.setSyncEnabled(false)
-        assertFalse("sync must be disabled", diff.isSyncEnabled())
-        val rightBefore = diff.rightCanvas().uvView()!!
-        diff.leftCanvas().zoomIn()
-        val rightAfter = diff.rightCanvas().uvView()!!
+        panel.setSyncEnabled(false)
+        assertFalse("sync must be disabled", panel.isSyncEnabled())
+        val rightBefore = panel.rightCanvas().uvView()!!
+        panel.leftCanvas().zoomIn()
+        val rightAfter = panel.rightCanvas().uvView()!!
         assertEquals("the right view must not move after sync is off", rightBefore.centerU, rightAfter.centerU, 1e-6)
         assertEquals("the right view must not move after sync is off", rightBefore.centerV, rightAfter.centerV, 1e-6)
         assertEquals("the right view must not move after sync is off", rightBefore.spanU, rightAfter.spanU, 1e-6)
     }
 
-    fun testDiffToolbarControlsDriveSyncAndExit() {
-        val (unusedEditor, panel) = openReadyCompare()
-        panel.setSize(1400, 800)
-        layoutRecursively(panel)
-        val diff = panel.diffPanelOrNull()!!
-
-        val (syncToggle, backButton) = diffToolbarControls(diff)
-        assertFalse("sync must start disabled", diff.isSyncEnabled())
-        assertFalse("the sync toggle must start unselected", syncToggle.isSelected)
-
-        syncToggle.doClick()
-        assertTrue("clicking the sync toggle must enable sync", diff.isSyncEnabled())
-        assertTrue("the toggle must reflect the enabled state", syncToggle.isSelected)
-
-        // The control must drive the real sync wiring, not just flip a flag.
-        diff.leftCanvas().zoomIn()
-        val leftView = diff.leftCanvas().uvView()!!
-        val rightView = diff.rightCanvas().uvView()!!
-        assertEquals("with sync on via the toggle, zooming the left side must move the right one",
-            leftView.centerU, rightView.centerU, 1e-6)
-        assertEquals("with sync on via the toggle, zooming the left side must move the right one",
-            leftView.centerV, rightView.centerV, 1e-6)
-        assertEquals("with sync on via the toggle, zooming the left side must move the right one",
-            leftView.spanU, rightView.spanU, 1e-6)
-
-        syncToggle.doClick()
-        assertFalse("a second click must disable sync", diff.isSyncEnabled())
-        assertFalse("the toggle must reflect the disabled state", syncToggle.isSelected)
-
-        backButton.doClick()
-        assertFalse("the back button must leave compare mode", panel.isComparing())
-        assertNull("the diff panel must be gone", panel.diffPanelOrNull())
-        assertNotNull("the single view must survive the back button", panel.currentImageOrNull())
-    }
-
-    // ---------------------------------------------------------------- exitCompare
-
-    fun testExitCompareRestoresSingleView() {
-        val (unusedEditor, panel) = openReadyCompare()
-
-        panel.exitCompare()
-        assertFalse("compare mode must end", panel.isComparing())
-        assertNull("the diff panel must be gone", panel.diffPanelOrNull())
-        val single = panel.currentImageOrNull()
-        assertNotNull("the single view must survive", single)
-        assertEquals("the single view must still show base.ktx", 8, single!!.width)
-
-        // Idempotence: a second exitCompare must be safe and change nothing.
-        panel.exitCompare()
-        assertFalse("compare must stay ended", panel.isComparing())
-        assertNull("the diff panel must stay gone", panel.diffPanelOrNull())
-
-        val state = panel.captureState() as KtxEditorState
-        assertEquals("the captured state must describe a single view", "", state.comparePath)
-    }
-
-    fun testExitCompareResyncsSingleViewWithRestoredLevel() {
-        // The main texture carries a mip chain so level 1 is a real, selectable state; the
-        // compare texture stays single-level.
-        mainFile = addFile("mipped.ktx2", TestTextures.zstdKtx2(8, 8, gradient(8, 8), levels = 3))
-        val right = addFile("two.ktx2", TestTextures.zstdKtx2(16, 4, gradient(16, 4)))
-        compareFile = right
-        val panel = panelOf(createEditor(mainFile))
-        awaitSingle(panel)
-        assertTrue("startCompare must accept the target", panel.startCompare(right))
-        awaitBothSides(panel)
-        val captured = panel.captureState() as KtxEditorState
-        assertEquals("the captured state must start at mip level 0", 0, captured.level)
-
-        val panel2 = panelOf(createEditor(mainFile))
-        awaitSingle(panel2)
-        // Restoring a compare state saved on mip level 1 applies the selection to the hidden
-        // single view without a decode (beginCompare cleared its cache); leaving compare mode
-        // must re-sync it — a cache hit after the fix shows level 1 immediately, a miss decodes
-        // it outside compare mode.
-        panel2.restoreState(captured.copy(level = 1))
-        PlatformTestUtil.waitWithEventsDispatching(
-            { "restoring a compare state must reopen compare mode" },
-            { panel2.isComparing() },
-            20,
-        )
-        assertTrue("compare must be active before exiting", panel2.isComparing())
-
-        panel2.exitCompare()
-        assertFalse("compare mode must end", panel2.isComparing())
-        awaitCondition("the single view must resync to the restored mip level 1") {
-            val image = panel2.currentImageOrNull()
-            image != null && image.width == 4
-        }
-        val single = panel2.currentImageOrNull()!!
-        assertEquals("the single view must show the 4x4 mip level 1", 4, single.height)
-        assertTrue(
-            "the single view must show the mip level 1 pixels, not the stale level 0 image",
-            single.pixels.contentEquals(level1Pixels()),
-        )
-    }
-
-    fun testExitComparePreservesSingleViewTransform() {
-        // An interactive exit must not touch the single view's transform: the canvas and the
-        // current image already match the selection, so re-decoding on exit would refit the
-        // view and silently lose the user's zoom.
-        mainFile = addFile("base.ktx", TestTextures.rgba8(8, 8, gradient(8, 8)))
-        val right = addFile("two.ktx2", TestTextures.zstdKtx2(16, 4, gradient(16, 4)))
-        compareFile = right
-        val panel = panelOf(createEditor(mainFile))
-        awaitSingle(panel)
-        panel.setSize(1400, 800)
-        layoutRecursively(panel)
-        spinEventQueue(5)
-
-        val canvas = panel.preferredFocus as ImageCanvas
-        val fitScale = canvas.currentScale
-        assertTrue("the fitted baseline must be a real scale", fitScale > 0.0)
-        canvas.zoomIn()
-        val zoomedScale = canvas.currentScale
-        assertTrue("zoomIn must move away from the fitted scale", zoomedScale > fitScale)
-        val viewAtZoom = canvas.uvView()
-        assertNotNull("the canvas must have a UV view after layout", viewAtZoom)
-
-        assertTrue("startCompare must accept the target", panel.startCompare(right))
-        val diff = awaitBothSides(panel)
-        assertTrue("compare mode must be active", panel.isComparing())
-        assertNotNull("the diff panel must exist", diff)
-
-        panel.exitCompare()
-        assertFalse("compare mode must end", panel.isComparing())
-        assertNull("the diff panel must be gone", panel.diffPanelOrNull())
-        // Let any fit a regression might trigger land before asserting the transform.
-        panel.setSize(1400, 800)
-        layoutRecursively(panel)
-        spinEventQueue(5)
-
-        val single = panel.currentImageOrNull()
-        assertNotNull("the single view must survive", single)
-        assertTrue(
-            "the single view must still show base.ktx pixels",
-            single!!.pixels.contentEquals(gradient(8, 8)),
-        )
-        assertEquals("the canvas scale must survive an interactive exit", zoomedScale, canvas.currentScale, 1e-9)
-
-        val state = panel.captureState() as KtxEditorState
-        assertEquals("the captured scale must be the zoomed one, not a refit", zoomedScale, state.scale, 1e-9)
-        assertTrue("the captured scale must differ from the fitted baseline", state.scale != fitScale)
-        assertEquals("the single selection must stay at level 0", 0, state.level)
-        assertEquals("the single channel must stay RGB", "RGB", state.channel)
-
-        // The zoomed view (centre and span) must come back exactly as it was left.
-        val viewAfter = canvas.uvView()
-        assertNotNull("the canvas must keep its UV view after the exit", viewAfter)
-        assertEquals("the view centre must survive the exit", viewAtZoom!!.centerU, viewAfter!!.centerU, 1e-9)
-        assertEquals("the view centre must survive the exit", viewAtZoom.centerV, viewAfter.centerV, 1e-9)
-        assertEquals("the view span must survive the exit", viewAtZoom.spanU, viewAfter.spanU, 1e-9)
-
-        // A second exitCompare must be safe and change nothing.
-        panel.exitCompare()
-        assertFalse("compare must stay ended", panel.isComparing())
-        assertEquals("a repeated exit must not change the scale", zoomedScale, canvas.currentScale, 1e-9)
-    }
-
     // ---------------------------------------------------------------- state round-trip
 
-    fun testCompareStateRoundTrip() {
-        val (unusedEditor, panel) = openReadyCompare()
+    fun testStateRoundTripPerSideWithSyncOff() {
+        val leftFile = addFile("mipped.ktx2", TestTextures.zstdKtx2(8, 8, gradient(8, 8), levels = 3))
+        val rightFile = addFile("two.KTX2", TestTextures.zstdKtx2(16, 4, gradient(16, 4)))
+        val editor = createDiffEditor(leftFile, rightFile)
+        val panel = editor.panelOrNull()!!
+        awaitBothSides(panel)
         panel.setSize(1400, 800)
         layoutRecursively(panel)
-        panel.diffPanelOrNull()!!.setSyncEnabled(true)
+        panel.setSyncEnabled(false)
 
-        val captured = panel.captureState() as KtxEditorState
-        assertEquals("the captured state must reference the compare file", compareFile.path, captured.comparePath)
-        assertTrue("the captured state must record the sync flag", captured.syncViews)
-
-        // A fresh editor for the same main file: wait for the single load, then restore.
-        val panel2 = panelOf(createEditor(mainFile))
-        awaitSingle(panel2)
-        panel2.restoreState(captured)
-        PlatformTestUtil.waitWithEventsDispatching(
-            { "restoring a compare state must reopen compare mode" },
-            { panel2.isComparing() },
-            20,
-        )
-        assertTrue("restore must reopen compare mode", panel2.isComparing())
-        val diff2 = awaitBothSides(panel2)
-        assertNotNull("the restored left side must decode", diff2.leftImageOrNull())
-        assertNotNull("the restored right side must decode", diff2.rightImageOrNull())
-
-        val recaptured = panel2.captureState() as KtxEditorState
-        assertEquals("comparePath must round-trip", captured.comparePath, recaptured.comparePath)
-        assertEquals("syncViews must round-trip", captured.syncViews, recaptured.syncViews)
-    }
-
-    fun testComparePerSideStateRoundTrips() {
-        // The main texture carries a mip chain so level 1 is a real, selectable state; the
-        // compare texture stays single-level, so compareLevel is distinct from level.
-        mainFile = addFile("mipped.ktx2", TestTextures.zstdKtx2(8, 8, gradient(8, 8), levels = 3))
-        val right = addFile("two.KTX2", TestTextures.zstdKtx2(16, 4, gradient(16, 4)))
-        compareFile = right
-        val panel = panelOf(createEditor(mainFile))
-        awaitSingle(panel)
-        assertTrue("startCompare must accept the target", panel.startCompare(right))
-        val diff = awaitBothSides(panel)
-
-        val sides = sidePanelsOf(diff)
+        val sides = sidePanelsOf(panel)
         assertEquals("the diff panel must contain exactly two sides", 2, sides.size)
-        val leftSide = sides.first { it.canvas === diff.leftCanvas() }
-        val rightSide = sides.first { it.canvas === diff.rightCanvas() }
+        val leftSide = sides.first { it.canvas === panel.leftCanvas() }
+        val rightSide = sides.first { it.canvas === panel.rightCanvas() }
 
-        // Left side: mip level 1 (4x4) through the real combo, then the channel through its combo.
         val mip = comboOf(leftSide) { it.itemCount > 0 && it.getItemAt(0) !is Int && it.getItemAt(0) !is ChannelView }
         assertTrue("the fixture must expose at least two mip levels", mip.itemCount >= 2)
         mip.selectedIndex = 1
-        awaitCondition("the left side must finish decoding mip level 1") { diff.leftImageOrNull()?.width == 4 }
-
-        panel.setSize(1400, 800)
-        layoutRecursively(panel)
+        awaitCondition("the left side must finish decoding mip level 1") { panel.leftImageOrNull()?.width == 4 }
 
         @Suppress("UNCHECKED_CAST")
         val leftChannel = comboOf(leftSide) { it.itemCount > 0 && it.getItemAt(0) is ChannelView } as JComboBox<ChannelView>
@@ -412,86 +347,72 @@ class KtxCompareTest : BasePlatformTestCase() {
         val rightChannel = comboOf(rightSide) { it.itemCount > 0 && it.getItemAt(0) is ChannelView } as JComboBox<ChannelView>
         rightChannel.selectedItem = ChannelView.BLUE
 
-        // The right-side zoom only sticks after the canvas has real bounds; a pending fit
-        // would otherwise overwrite it during layout.
-        diff.rightCanvas().zoomIn()
-        assertTrue("the right canvas must report a real scale after the zoom", diff.rightCanvas().currentScale > 1.0)
+        // The right-side zoom only sticks after the canvas has real bounds.
+        panel.rightCanvas().zoomIn()
+        assertTrue("the right canvas must report a real scale after the zoom", panel.rightCanvas().currentScale > 1.0)
 
-        val captured = panel.captureState() as KtxEditorState
-        // The setup must have produced a state that differs from the defaults, otherwise the
-        // round-trip below would prove nothing.
-        assertEquals("the left side must sit on mip level 1", 1, captured.level)
-        assertEquals("the left side must use the GREEN channel", "GREEN", captured.channel)
-        assertEquals("the right side must use the BLUE channel", "BLUE", captured.compareChannel)
+        val captured = panel.captureState()
+        assertEquals("the left side must sit on mip level 1", 1, captured.left.level)
+        assertEquals("the left side must use the GREEN channel", "GREEN", captured.left.channel)
+        assertEquals("the right side must use the BLUE channel", "BLUE", captured.right.channel)
         assertTrue("the two sides must have been captured with different scales",
-            captured.scale != captured.compareScale)
+            captured.left.scale != captured.right.scale)
+        assertFalse("the captured state must record syncViews=false", captured.syncViews)
 
-        // A fresh editor of the same main file: single load first, then restore the state.
-        val panel2 = panelOf(createEditor(mainFile))
-        awaitSingle(panel2)
-        panel2.restoreState(captured)
-        PlatformTestUtil.waitWithEventsDispatching(
-            { "restoring a per-side state must reopen compare mode" },
-            { panel2.isComparing() },
-            20,
-        )
-        assertTrue("restore must reopen compare mode", panel2.isComparing())
-        val diff2 = awaitBothSides(panel2)
-
-        // The restored sides must actually display the restored selections, not just report them.
-        assertEquals("the restored left side must show mip level 1", 4, diff2.leftImageOrNull()!!.width)
-        assertEquals("the restored left side mip level 1 must be 4x4", 4, diff2.leftImageOrNull()!!.height)
-        assertEquals("the restored right side must show the single-level texture", 16, diff2.rightImageOrNull()!!.width)
-
+        // A fresh editor: wait for both sides to load, then restore the state.
+        val editor2 = createDiffEditor(leftFile, rightFile)
+        val panel2 = editor2.panelOrNull()!!
+        awaitBothSides(panel2)
         panel2.setSize(1400, 800)
         layoutRecursively(panel2)
+        editor2.setState(captured)
+        awaitCondition("the restored left side must decode mip level 1") {
+            panel2.leftImageOrNull()?.width == 4
+        }
 
-        val recaptured = panel2.captureState() as KtxEditorState
-        assertEquals("level must round-trip", captured.level, recaptured.level)
-        assertEquals("layer must round-trip", captured.layer, recaptured.layer)
-        assertEquals("face must round-trip", captured.face, recaptured.face)
-        assertEquals("slice must round-trip", captured.slice, recaptured.slice)
-        assertEquals("channel must round-trip", captured.channel, recaptured.channel)
-        assertEquals("scale must round-trip", captured.scale, recaptured.scale, 1e-6)
-        assertEquals("comparePath must round-trip", captured.comparePath, recaptured.comparePath)
-        assertEquals("compareLevel must round-trip", captured.compareLevel, recaptured.compareLevel)
-        assertEquals("compareLayer must round-trip", captured.compareLayer, recaptured.compareLayer)
-        assertEquals("compareFace must round-trip", captured.compareFace, recaptured.compareFace)
-        assertEquals("compareSlice must round-trip", captured.compareSlice, recaptured.compareSlice)
-        assertEquals("compareChannel must round-trip", captured.compareChannel, recaptured.compareChannel)
-        assertEquals("compareScale must round-trip", captured.compareScale, recaptured.compareScale, 1e-6)
+        assertEquals("the restored left side must show mip level 1", 4, panel2.leftImageOrNull()!!.height)
+        assertEquals("the restored right side must show the single-level texture", 16, panel2.rightImageOrNull()!!.width)
+        assertFalse("the restored syncViews=false must keep sync off", panel2.isSyncEnabled())
+        val (toggle, _) = diffToolbarControls(panel2)
+        assertFalse("the restored toggle must stay unselected", toggle.isSelected)
+
+        layoutRecursively(panel2)
+        val recaptured = panel2.captureState()
+        assertEquals("left level must round-trip", captured.left.level, recaptured.left.level)
+        assertEquals("left layer must round-trip", captured.left.layer, recaptured.left.layer)
+        assertEquals("left face must round-trip", captured.left.face, recaptured.left.face)
+        assertEquals("left slice must round-trip", captured.left.slice, recaptured.left.slice)
+        assertEquals("left channel must round-trip", captured.left.channel, recaptured.left.channel)
+        assertEquals("left scale must round-trip", captured.left.scale, recaptured.left.scale, 1e-6)
+        assertEquals("right level must round-trip", captured.right.level, recaptured.right.level)
+        assertEquals("right channel must round-trip", captured.right.channel, recaptured.right.channel)
+        assertEquals("right scale must round-trip", captured.right.scale, recaptured.right.scale, 1e-6)
         assertEquals("syncViews must round-trip", captured.syncViews, recaptured.syncViews)
     }
 
-    fun testComparePerSideLayerFaceSliceRoundTrips() {
-        // The 2D fixtures everywhere else keep layer/face/slice at 0, which left those state
-        // fields round-tripped but unproven. Each side shows solid-colour tiles instead: two
-        // layers x six faces x two slices of 4x4 tiles, every image a unique colour, so a
-        // selection actually present in KtxEditorState can be verified down to the decoded
-        // texels of the right image after a restore.
-        mainFile = addFile(
-            "multi-main.ktx2",
+    fun testStateRoundTripLayerFaceSlice() {
+        // Two layers x six faces x two slices of 4x4 solid-colour tiles, every image a unique
+        // colour, so a selection present in KtxDiffEditorState can be verified down to the texels.
+        val leftFile = addFile(
+            "multi-left.ktx2",
             TestTextures.zstdKtx2Multi(4, 4, multiImages(24, 0), layers = 2, faces = 6, slices = 2),
         )
-        val right = addFile(
-            "multi-two.ktx2",
+        val rightFile = addFile(
+            "multi-right.ktx2",
             TestTextures.zstdKtx2Multi(4, 4, multiImages(24, 24), layers = 2, faces = 6, slices = 2),
         )
-        compareFile = right
-        val panel = panelOf(createEditor(mainFile))
-        awaitSingle(panel)
-        assertTrue("startCompare must accept the target", panel.startCompare(right))
-        val diff = awaitBothSides(panel)
+        val editor = createDiffEditor(leftFile, rightFile)
+        val panel = editor.panelOrNull()!!
+        awaitBothSides(panel)
 
-        val sides = sidePanelsOf(diff)
+        val sides = sidePanelsOf(panel)
         assertEquals("the diff panel must contain exactly two sides", 2, sides.size)
-        val leftSide = sides.first { it.canvas === diff.leftCanvas() }
-        val rightSide = sides.first { it.canvas === diff.rightCanvas() }
+        val leftSide = sides.first { it.canvas === panel.leftCanvas() }
+        val rightSide = sides.first { it.canvas === panel.rightCanvas() }
 
         val intCombos = intCombosOf(leftSide)
         assertEquals("the side must expose layer, face and slice combos", 3, intCombos.size)
         val (layerCombo, faceCombo, sliceCombo) = intCombos
-        // The fixture's geometry must have driven the UI: a 2D texture hides all three.
         assertTrue("layers>1 must reveal the layer combo", layerCombo.isVisible)
         assertTrue("faces>1 must reveal the face combo", faceCombo.isVisible)
         assertTrue("slices>1 must reveal the slice combo", sliceCombo.isVisible)
@@ -517,83 +438,144 @@ class KtxCompareTest : BasePlatformTestCase() {
             rightSide.currentImageOrNull()?.pixels?.all { p -> p == tileColor(42) } == true
         }
 
-        val captured = panel.captureState() as KtxEditorState
-        // The captured state must actually carry the non-zero dimensions, otherwise the
-        // round-trip below would prove nothing.
-        assertEquals("the state must carry a non-zero layer", 1, captured.layer)
-        assertEquals("the state must carry a non-zero face", 5, captured.face)
-        assertEquals("the state must carry a non-zero slice", 1, captured.slice)
-        assertEquals("the state must carry a non-zero compareLayer", 1, captured.compareLayer)
-        assertEquals("the state must carry a non-zero compareFace", 3, captured.compareFace)
+        val captured = panel.captureState()
+        assertEquals("the state must carry a non-zero left layer", 1, captured.left.layer)
+        assertEquals("the state must carry a non-zero left face", 5, captured.left.face)
+        assertEquals("the state must carry a non-zero left slice", 1, captured.left.slice)
+        assertEquals("the state must carry a non-zero right layer", 1, captured.right.layer)
+        assertEquals("the state must carry a non-zero right face", 3, captured.right.face)
+        assertEquals("the state must carry a zero right slice", 0, captured.right.slice)
 
-        // A fresh editor of the same main file: single load first, then restore the state.
-        val panel2 = panelOf(createEditor(mainFile))
-        awaitSingle(panel2)
-        panel2.restoreState(captured)
-        PlatformTestUtil.waitWithEventsDispatching(
-            { "restoring a layer/face/slice state must reopen compare mode" },
-            { panel2.isComparing() },
-            20,
-        )
-        assertTrue("restore must reopen compare mode", panel2.isComparing())
-        val diff2 = awaitBothSides(panel2)
+        val editor2 = createDiffEditor(leftFile, rightFile)
+        val panel2 = editor2.panelOrNull()!!
+        awaitBothSides(panel2)
+        editor2.setState(captured)
+        awaitCondition("the restored sides must decode the saved tiles") {
+            panel2.leftImageOrNull()?.pixels?.all { p -> p == tileColor(23) } == true &&
+                panel2.rightImageOrNull()?.pixels?.all { p -> p == tileColor(42) } == true
+        }
 
-        // The restored sides must actually display the restored selections, down to the decoded
-        // texels: the same tile colour proves KtxTexture.readImage addressed the same image.
-        val sides2 = sidePanelsOf(diff2)
+        val sides2 = sidePanelsOf(panel2)
         assertEquals("the restored diff panel must contain exactly two sides", 2, sides2.size)
-        val left2 = sides2.first { it.canvas === diff2.leftCanvas() }
-        val right2 = sides2.first { it.canvas === diff2.rightCanvas() }
+        val left2 = sides2.first { it.canvas === panel2.leftCanvas() }
+        val right2 = sides2.first { it.canvas === panel2.rightCanvas() }
         assertEquals("the restored left layer must round-trip", 1, left2.captureSide().layer)
         assertEquals("the restored left face must round-trip", 5, left2.captureSide().face)
         assertEquals("the restored left slice must round-trip", 1, left2.captureSide().slice)
         assertEquals("the restored right layer must round-trip", 1, right2.captureSide().layer)
         assertEquals("the restored right face must round-trip", 3, right2.captureSide().face)
         assertEquals("the restored right slice must round-trip", 0, right2.captureSide().slice)
-        assertTrue(
-            "the restored left side must show the tile of layer1/face5/slice1",
-            left2.currentImageOrNull()?.pixels?.all { p -> p == tileColor(23) } == true,
-        )
-        assertTrue(
-            "the restored right side must show the tile of layer1/face3/slice0",
-            right2.currentImageOrNull()?.pixels?.all { p -> p == tileColor(42) } == true,
-        )
 
-        val recaptured = panel2.captureState() as KtxEditorState
-        assertEquals("layer must round-trip", captured.layer, recaptured.layer)
-        assertEquals("face must round-trip", captured.face, recaptured.face)
-        assertEquals("slice must round-trip", captured.slice, recaptured.slice)
-        assertEquals("compareLayer must round-trip", captured.compareLayer, recaptured.compareLayer)
-        assertEquals("compareFace must round-trip", captured.compareFace, recaptured.compareFace)
+        val recaptured = panel2.captureState()
+        assertEquals("left layer must round-trip", captured.left.layer, recaptured.left.layer)
+        assertEquals("left face must round-trip", captured.left.face, recaptured.left.face)
+        assertEquals("left slice must round-trip", captured.left.slice, recaptured.left.slice)
+        assertEquals("right layer must round-trip", captured.right.layer, recaptured.right.layer)
+        assertEquals("right face must round-trip", captured.right.face, recaptured.right.face)
+        assertEquals("right slice must round-trip", captured.right.slice, recaptured.right.slice)
+    }
+
+    fun testRestoreBeforeLoadAppliesSelectionAndScale() {
+        val leftFile = addFile("mipped.ktx2", TestTextures.zstdKtx2(8, 8, gradient(8, 8), levels = 3))
+        val rightFile = addFile("two.ktx2", TestTextures.zstdKtx2(16, 4, gradient(16, 4)))
+        val state = KtxDiffEditorState(
+            left = SideSelection(level = 1, channel = "GREEN", scale = 2.0),
+            right = SideSelection(channel = "BLUE", scale = 3.0),
+            syncViews = false,
+        )
+        // Constructing the panel with a state passes it to the sides as their initial selection,
+        // i.e. before either side has loaded its texture.
+        val panel = KtxDiffPanel(project, leftFile, rightFile, state)
+        tracked += panel
+        awaitBothSides(panel)
+
+        assertEquals("level 1 of the left fixture must be decoded", 4, panel.leftImageOrNull()!!.width)
+        assertEquals("level 1 of the left fixture must be 4x4", 4, panel.leftImageOrNull()!!.height)
+        assertEquals("the right side must show the single-level texture", 16, panel.rightImageOrNull()!!.width)
+        val sides = sidePanelsOf(panel)
+        val leftSide = sides.first { it.canvas === panel.leftCanvas() }
+        val rightSide = sides.first { it.canvas === panel.rightCanvas() }
+        assertEquals("the pre-load left channel must be applied", "GREEN", leftSide.captureSide().channel)
+        assertEquals("the pre-load right channel must be applied", "BLUE", rightSide.captureSide().channel)
+        assertFalse("the constructed panel must start with sync off", panel.isSyncEnabled())
+
+        panel.setSize(1400, 800)
+        layoutRecursively(panel)
+        assertEquals("the pre-load left scale must be applied", 2.0, panel.leftCanvas().currentScale, 1e-9)
+        assertEquals("the pre-load right scale must be applied", 3.0, panel.rightCanvas().currentScale, 1e-9)
+    }
+
+    fun testApplySelectionBeforeStartIsAppliedOnLoad() {
+        val file = addFile("mipped.ktx2", TestTextures.zstdKtx2(8, 8, gradient(8, 8), levels = 3))
+        val side = KtxDiffSidePanel(project, file)
+        tracked += side
+        // Before start() the texture is not loaded yet: applySelection must record `initial`.
+        side.applySelection(SideSelection(level = 1, channel = "GREEN", scale = 2.0))
+        side.start()
+        awaitCondition("the side must load its texture") { side.currentImageOrNull() != null }
+
+        assertEquals("the recorded level must be decoded", 4, side.currentImageOrNull()!!.width)
+        assertEquals("the recorded channel must be applied", "GREEN", side.captureSide().channel)
+        side.setSize(400, 300)
+        layoutRecursively(side)
+        assertEquals("the recorded scale must be applied", 2.0, side.canvas.currentScale, 1e-9)
+    }
+
+    fun testRestoreAfterLoadUpdatesUiAndPendingScale() {
+        val leftFile = addFile("mipped.ktx2", TestTextures.zstdKtx2(8, 8, gradient(8, 8), levels = 3))
+        val rightFile = addFile("two.ktx2", TestTextures.zstdKtx2(16, 4, gradient(16, 4)))
+        val editor = createDiffEditor(leftFile, rightFile)
+        val panel = editor.panelOrNull()!!
+        awaitBothSides(panel)
+        panel.setSize(1400, 800)
+        layoutRecursively(panel)
+
+        // Restoring after both sides have loaded pushes the selection into the combos and decodes;
+        // the saved scales wait in `pendingScale` until the decoded image is shown.
+        val target = KtxDiffEditorState(
+            left = SideSelection(level = 1, channel = "GREEN", scale = 2.5),
+            right = SideSelection(channel = "BLUE", scale = 3.5),
+            syncViews = false,
+        )
+        editor.setState(target)
+        awaitCondition("the restored left level must decode") { panel.leftImageOrNull()?.width == 4 }
+
+        assertEquals("the pending left scale must be applied after the decode",
+            2.5, panel.leftCanvas().currentScale, 1e-9)
+        assertEquals("the pending right scale must be applied after the decode",
+            3.5, panel.rightCanvas().currentScale, 1e-9)
+        val captured = panel.captureState()
+        assertEquals("the restored left level must be captured", 1, captured.left.level)
+        assertEquals("the restored left channel must be captured", "GREEN", captured.left.channel)
+        assertEquals("the restored left scale must be captured", 2.5, captured.left.scale, 1e-9)
+        assertEquals("the restored right channel must be captured", "BLUE", captured.right.channel)
+        assertEquals("the restored right scale must be captured", 3.5, captured.right.scale, 1e-9)
+        assertFalse("the restored syncViews=false must be captured", captured.syncViews)
     }
 
     fun testRestoreWithSyncEnabledStartsViewsAligned() {
-        val (unusedEditor, panel) = openReadyCompare()
+        val fixture = openReadyDiff()
+        val panel = fixture.panel
         panel.setSize(1400, 800)
         layoutRecursively(panel)
-        panel.diffPanelOrNull()!!.setSyncEnabled(true)
+        spinEventQueue(10)
+        panel.leftCanvas().zoomIn()
+        val captured = panel.captureState()
+        assertTrue("the capture must record syncViews=true", captured.syncViews)
 
-        val captured = panel.captureState() as KtxEditorState
-        assertTrue("the capture must record syncViews", captured.syncViews)
-
-        val panel2 = panelOf(createEditor(mainFile))
-        awaitSingle(panel2)
-        panel2.restoreState(captured)
-        PlatformTestUtil.waitWithEventsDispatching(
-            { "restoring a sync state must reopen compare mode" },
-            { panel2.isComparing() },
-            20,
-        )
-        val diff2 = awaitBothSides(panel2)
-        assertTrue("the restored compare must keep sync enabled", diff2.isSyncEnabled())
-
+        val editor2 = createDiffEditor(fixture.leftFile, fixture.rightFile)
+        val panel2 = editor2.panelOrNull()!!
+        awaitBothSides(panel2)
         panel2.setSize(1400, 800)
         layoutRecursively(panel2)
-        // Give the initial-sync invokeLater / resize-listener retries a chance to run.
+        editor2.setState(captured)
+        assertTrue("the restored compare must keep sync enabled", panel2.isSyncEnabled())
+        val (toggle, _) = diffToolbarControls(panel2)
+        assertTrue("the restored toggle must stay selected", toggle.isSelected)
         spinEventQueue(10)
 
-        val leftView = diff2.leftCanvas().uvView()
-        val rightView = diff2.rightCanvas().uvView()
+        val leftView = panel2.leftCanvas().uvView()
+        val rightView = panel2.rightCanvas().uvView()
         assertNotNull("the left canvas must have real bounds after layout", leftView)
         assertNotNull("the right canvas must have real bounds after layout", rightView)
         assertEquals("centerU must match after a sync-enabled restore", leftView!!.centerU, rightView!!.centerU, 1e-6)
@@ -601,178 +583,79 @@ class KtxCompareTest : BasePlatformTestCase() {
         assertEquals("spanU must match after a sync-enabled restore", leftView.spanU, rightView.spanU, 1e-6)
     }
 
-    fun testRestoreRealignsDivergedSidesWhenSyncEnabled() {
-        val (unusedEditor, panel) = openReadyCompare()
-        panel.setSize(1400, 800)
-        layoutRecursively(panel)
-        panel.diffPanelOrNull()!!.setSyncEnabled(true)
-        val captured = panel.captureState() as KtxEditorState
+    // ---------------------------------------------------------------- side errors
 
-        // A sync-on state whose sides drifted apart (reachable in production: one side hitting a
-        // zoom clamp while synced keeps the centre but diverges the visible span) must be
-        // realigned by the initial-sync mechanism on restore, not come back diverged. The plain
-        // round-trip test above cannot see this: its captured compareScale already re-encodes the
-        // aligned view, so alignment there could come from the scale alone.
-        val diverged = captured.copy(compareScale = 2.0)
-        assertTrue("the probe state must actually diverge from the captured view",
-            diverged.compareScale != captured.compareScale)
-
-        val panel2 = panelOf(createEditor(mainFile))
-        awaitSingle(panel2)
-        panel2.restoreState(diverged)
-        PlatformTestUtil.waitWithEventsDispatching(
-            { "restoring a diverged sync state must reopen compare mode" },
-            { panel2.isComparing() },
-            20,
-        )
-        val diff2 = awaitBothSides(panel2)
-        assertTrue("the restored compare must keep sync enabled", diff2.isSyncEnabled())
-
-        panel2.setSize(1400, 800)
-        layoutRecursively(panel2)
-        // Give the initial-sync invokeLater / resize-listener retries a chance to run.
-        spinEventQueue(10)
-
-        val leftView = diff2.leftCanvas().uvView()
-        val rightView = diff2.rightCanvas().uvView()
-        assertNotNull("the left canvas must have real bounds after layout", leftView)
-        assertNotNull("the right canvas must have real bounds after layout", rightView)
-        assertEquals("centerU must be realigned after a sync-enabled restore", leftView!!.centerU, rightView!!.centerU, 1e-6)
-        assertEquals("centerV must be realigned after a sync-enabled restore", leftView.centerV, rightView.centerV, 1e-6)
-        assertEquals("spanU must be realigned after a sync-enabled restore", leftView.spanU, rightView.spanU, 1e-6)
-    }
-
-    // ---------------------------------------------------------------- silent fallbacks
-
-    fun testRestoreMissingComparePathFallsBackToSingleView() {
-        val (unusedEditor, panel) = openReadyCompare()
-        panel.setSize(1400, 800)
-        layoutRecursively(panel)
-        panel.diffPanelOrNull()!!.setSyncEnabled(true)
-        val captured = panel.captureState() as KtxEditorState
-
-        val missing = File(tempDir, "no-such-file.ktx2")
-        assertFalse("the fixture path must not exist", missing.exists())
-        val state = captured.copy(comparePath = missing.path)
-
-        val panel2 = panelOf(createEditor(mainFile))
-        awaitSingle(panel2)
-        panel2.restoreState(state)
-        assertSilentSingleView(panel2)
-    }
-
-    fun testRestoreBrokenComparePathFallsBackToSingleView() {
-        val (unusedEditor, panel) = openReadyCompare()
-        panel.setSize(1400, 800)
-        layoutRecursively(panel)
-        panel.diffPanelOrNull()!!.setSyncEnabled(true)
-        val captured = panel.captureState() as KtxEditorState
-
+    fun testBrokenSideShowsErrorCardAndPanelStaysAlive() {
+        val leftFile = addFile("base.ktx", TestTextures.rgba8(8, 8, gradient(8, 8)))
         val broken = addFile("broken.ktx", ByteArray(16))
-        val state = captured.copy(comparePath = broken.path)
+        val editor = createDiffEditor(leftFile, broken)
+        val panel = editor.panelOrNull()!!
+        awaitCondition("the working side must decode") { panel.leftImageOrNull() != null }
+        val rightSide = sidePanelsOf(panel).first { it.canvas === panel.rightCanvas() }
+        awaitCondition("the broken side must show its error card") { isErrorCardShown(rightSide) }
 
-        val panel2 = panelOf(createEditor(mainFile))
-        awaitSingle(panel2)
-        // The broken file has a valid extension, so the right side can only fail during its
-        // background load; the fallback must happen without the test method throwing.
-        panel2.restoreState(state)
-        assertSilentSingleView(panel2)
-        val single = panel2.currentImageOrNull()
-        assertNotNull("the single view must survive the fallback", single)
-        assertTrue(
-            "the fallen back single view must still show base.ktx",
-            single!!.pixels.contentEquals(gradient(8, 8)),
-        )
+        assertNull("the broken side must have no image", panel.rightImageOrNull())
+        assertNotNull("the left side must still show its image", panel.leftImageOrNull())
+        assertNotNull("the comparison panel must stay alive", editor.panelOrNull())
+        assertTrue("the comparison editor must stay valid", editor.isValid)
     }
 
     // ---------------------------------------------------------------- painting
 
     fun testCompareOffscreenRender() {
-        val (unusedEditor, panel) = openReadyCompare()
-        panel.setSize(1400, 800)
-        layoutRecursively(panel)
+        val fixture = openReadyDiff()
+        val component = fixture.editor.component
+        component.setSize(1400, 800)
+        layoutRecursively(component)
+        spinEventQueue(5)
 
-        val snapshot = java.awt.image.BufferedImage(1400, 800, java.awt.image.BufferedImage.TYPE_INT_RGB)
+        val snapshot = BufferedImage(1400, 800, BufferedImage.TYPE_INT_RGB)
         val graphics = snapshot.createGraphics()
         try {
-            panel.paint(graphics)
+            component.paint(graphics)
         } finally {
             graphics.dispose()
         }
         val renderDir = File("build/reports/render").apply { mkdirs() }
-        javax.imageio.ImageIO.write(snapshot, "png", File(renderDir, "compare.png"))
+        ImageIO.write(snapshot, "png", File(renderDir, "compare.png"))
         val colors = HashSet<Int>()
         for (y in 0 until 800 step 7) {
             for (x in 0 until 1400 step 7) colors.add(snapshot.getRGB(x, y))
         }
         assertTrue("the compare render is unexpectedly flat: ${colors.size} colours", colors.size > 8)
-    }
 
-    fun testCompareRenderDrawsBothSidesDistinctly() {
-        val (unusedEditor, panel) = openReadyCompare()
-        panel.setSize(1400, 800)
-        layoutRecursively(panel)
-        val diff = panel.diffPanelOrNull()!!
-
-        val snapshot = java.awt.image.BufferedImage(1400, 800, java.awt.image.BufferedImage.TYPE_INT_RGB)
-        val graphics = snapshot.createGraphics()
-        try {
-            panel.paint(graphics)
-        } finally {
-            graphics.dispose()
-        }
-
-        val leftCanvas = diff.leftCanvas()
-        val rightCanvas = diff.rightCanvas()
-        // A freshly fitted image is centred, so each canvas centre maps onto its texture's
-        // centre texel; sampling there only has to land within a one-texel radius of it.
-        val leftSample = SwingUtilities.convertPoint(leftCanvas, leftCanvas.width / 2, leftCanvas.height / 2, panel)
-        val rightSample = SwingUtilities.convertPoint(rightCanvas, rightCanvas.width / 2, rightCanvas.height / 2, panel)
+        // Both canvases must be painted with their own texture, not a background or each other's.
+        val panel = fixture.panel
+        val leftCanvas = panel.leftCanvas()
+        val rightCanvas = panel.rightCanvas()
+        val leftSample = SwingUtilities.convertPoint(leftCanvas, leftCanvas.width / 2, leftCanvas.height / 2, component)
+        val rightSample = SwingUtilities.convertPoint(rightCanvas, rightCanvas.width / 2, rightCanvas.height / 2, component)
         val leftColor = snapshot.getRGB(leftSample.x, leftSample.y)
         val rightColor = snapshot.getRGB(rightSample.x, rightSample.y)
-
-        // A corner of the left canvas is guaranteed panel background: the fit leaves a 16px margin.
-        val backgroundPoint = SwingUtilities.convertPoint(leftCanvas, 2, 2, panel)
-        val background = snapshot.getRGB(backgroundPoint.x, backgroundPoint.y)
-
-        val leftPixels = gradient(8, 8)
-        val rightPixels = gradient(16, 4)
-        val nearLeft = neighborhoodColors(leftPixels, 8, 8, 4, 4)
-        val nearRight = neighborhoodColors(rightPixels, 16, 4, 8, 2)
-
-        assertTrue("the left sample must show a colour of the 8x8 left texture, got $leftColor",
-            leftColor in nearLeft)
-        assertTrue("the right sample must show a colour of the 16x4 right texture, got $rightColor",
-            rightColor in nearRight)
+        val nearLeft = neighborhoodColors(gradient(8, 8), 8, 8, 4, 4)
+        val nearRight = neighborhoodColors(gradient(16, 4), 16, 4, 8, 2)
+        assertTrue("the left sample must show a colour of the 8x8 left texture, got $leftColor", leftColor in nearLeft)
+        assertTrue("the right sample must show a colour of the 16x4 right texture, got $rightColor", rightColor in nearRight)
         assertTrue("the two sides must render different textures", leftColor != rightColor)
-        assertTrue("the left sample must not be the panel background", leftColor != background)
-        assertTrue("the right sample must not be the panel background", rightColor != background)
     }
 
     // ---------------------------------------------------------------- dispose safety
 
-    fun testDisposeWithReadyCompareIsSafe() {
-        val (editor, panel) = openReadyCompare()
-        assertTrue("compare must be active before dispose", panel.isComparing())
-        // Reaching the end of this method without an exception is the rest of the assertion: a
-        // disposed editor with a fully decoded diff (and a second dispose, as tearDown repeats)
-        // must not blow up in the diff panel, its sides or their background tasks.
-        editor.dispose()
+    fun testDisposeWithReadyDiffIsSafe() {
+        val fixture = openReadyDiff()
+        fixture.editor.dispose()
+        assertNull("a disposed editor must expose no panel", fixture.editor.panelOrNull())
         // Let any callbacks already posted for the disposed editor run while the test can still
-        // report a crash.
+        // report a crash; a second dispose (as tearDown repeats) must also be safe.
         spinEventQueue(50)
-        editor.dispose()
+        fixture.editor.dispose()
     }
 
-    fun testDisposeWhileCompareDecodesIsSafe() {
-        // Bigger textures make it likely the right side is still decoding when dispose lands.
-        mainFile = addFile("big-main.ktx", TestTextures.rgba8(128, 128, gradient(128, 128)))
+    fun testDisposeWhileDiffDecodesIsSafe() {
+        // Bigger textures make it likely a side is still decoding when dispose lands.
+        val left = addFile("big-left.ktx", TestTextures.rgba8(128, 128, gradient(128, 128)))
         val right = addFile("big-right.ktx2", TestTextures.zstdKtx2(128, 128, gradient(128, 128)))
-        val editor = createEditor(mainFile)
-        val panel = panelOf(editor)
-        awaitSingle(panel)
-
-        assertTrue("startCompare must accept the target", panel.startCompare(right))
+        val editor = createDiffEditor(left, right)
         editor.dispose()
         spinEventQueue(50)
         editor.dispose()
@@ -780,66 +663,43 @@ class KtxCompareTest : BasePlatformTestCase() {
 
     // ---------------------------------------------------------------- helpers
 
-    /** Same gradient as KtxEditorProviderTest for 8x8; [DecodedImage.argb] masks the channels. */
+    private class DiffFixture(
+        val editor: KtxDiffFileEditor,
+        val panel: KtxDiffPanel,
+        val leftFile: VirtualFile,
+        val rightFile: VirtualFile,
+    )
+
+    /** Same gradient as the provider test; [DecodedImage.argb] masks the channels. */
     private fun gradient(width: Int, height: Int): IntArray =
         IntArray(width * height) { i -> DecodedImage.argb(0xFF, (i % width) * 32, (i / width) * 32, 64) }
 
-    private fun createEditor(file: VirtualFile): KtxFileEditor {
-        val editor = KtxFileEditorProvider().createEditor(project, file) as KtxFileEditor
-        trackedEditors += editor
+    private fun createDiffEditor(left: VirtualFile, right: VirtualFile): KtxDiffFileEditor {
+        val editor = KtxDiffFileEditor(project, KtxDiffVirtualFile(left, right))
+        tracked += editor
         return editor
     }
 
-    private fun panelOf(editor: KtxFileEditor): KtxEditorPanel = editor.component as KtxEditorPanel
-
-    /** Opens base.ktx (8x8) with two.KTX2 (16x4) as the compare target and waits for both sides. */
-    private fun openReadyCompare(): Pair<KtxFileEditor, KtxEditorPanel> {
-        mainFile = addFile("base.ktx", TestTextures.rgba8(8, 8, gradient(8, 8)))
+    /** Opens base.ktx (8x8) against two.KTX2 (16x4) in a diff editor and waits for both sides. */
+    private fun openReadyDiff(): DiffFixture {
+        val left = addFile("base.ktx", TestTextures.rgba8(8, 8, gradient(8, 8)))
         val right = addFile("two.KTX2", TestTextures.zstdKtx2(16, 4, gradient(16, 4)))
-        compareFile = right
-        val editor = createEditor(mainFile)
-        val panel = panelOf(editor)
-        awaitSingle(panel)
-        assertTrue("startCompare must accept two.KTX2", panel.startCompare(right))
+        val editor = createDiffEditor(left, right)
+        val panel = editor.panelOrNull()!!
         awaitBothSides(panel)
-        return editor to panel
+        return DiffFixture(editor, panel, left, right)
     }
 
-    private fun awaitSingle(panel: KtxEditorPanel) {
-        PlatformTestUtil.waitWithEventsDispatching(
-            { "single texture decode timed out" },
-            { panel.currentImageOrNull() != null },
-            20,
-        )
-    }
-
-    private fun awaitBothSides(panel: KtxEditorPanel): KtxDiffPanel {
-        val diff = panel.diffPanelOrNull()
-        assertNotNull("compare mode must be active", diff)
+    private fun awaitBothSides(panel: KtxDiffPanel) {
         PlatformTestUtil.waitWithEventsDispatching(
             { "compare decode timed out" },
-            { diff!!.leftImageOrNull() != null && diff.rightImageOrNull() != null },
+            { panel.leftImageOrNull() != null && panel.rightImageOrNull() != null },
             20,
         )
-        return diff!!
     }
 
-    private fun assertNoCompare(panel: KtxEditorPanel) {
-        assertFalse("compare mode must stay inactive", panel.isComparing())
-        assertNull("no diff panel must exist", panel.diffPanelOrNull())
-        assertNotNull("the single view must survive the rejection", panel.currentImageOrNull())
-    }
-
-    /** Waits until a restoreState with an unusable comparePath has settled into the single view. */
-    private fun assertSilentSingleView(panel: KtxEditorPanel) {
-        PlatformTestUtil.waitWithEventsDispatching(
-            { "a restore with an unusable comparePath must fall back to the single view" },
-            { !panel.isComparing() },
-            20,
-        )
-        assertFalse("compare mode must have fallen back", panel.isComparing())
-        assertNull("the diff panel must be gone", panel.diffPanelOrNull())
-        assertNotNull("the single view must survive the fallback", panel.currentImageOrNull())
+    private fun awaitCondition(message: String, condition: () -> Boolean) {
+        PlatformTestUtil.waitWithEventsDispatching({ message }, { condition() }, 20)
     }
 
     /** Spins the EDT event queue so posted callbacks get a chance to run inside the test. */
@@ -862,45 +722,35 @@ class KtxCompareTest : BasePlatformTestCase() {
             ?: error("cannot create $name")
     }
 
-    private fun addDirectory(name: String): VirtualFile {
-        val dir = File(tempDir, name)
-        check(dir.mkdirs() || dir.isDirectory) { "cannot create directory $name" }
-        val vfs = LocalFileSystem.getInstance()
-        // The temp dir root may not be in the VFS tree yet when no file was added to it directly.
-        vfs.refreshAndFindFileByIoFile(tempDir)
-        return vfs.refreshAndFindFileByPath(dir.path)
-            ?: vfs.findFileByPath(dir.path)
-            ?: error("cannot create directory $name")
-    }
-
-    /** Deletes the file on disk and refreshes the VFS handle until it reports invalid. */
-    private fun invalidate(file: VirtualFile, ioFile: File): Boolean {
-        if (!ioFile.delete()) return false
-        for (attempt in 0 until 100) {
-            if (!file.isValid) return true
-            file.refresh(false, false)
-            Thread.sleep(20)
-        }
-        return !file.isValid
-    }
-
-    private fun layoutRecursively(component: java.awt.Component) {
+    private fun layoutRecursively(component: Component) {
         component.doLayout()
-        if (component is java.awt.Container) {
+        if (component is Container) {
             for (child in component.components) layoutRecursively(child)
         }
     }
 
     /** The component itself plus every descendant, depth first. */
-    private fun descendants(root: java.awt.Component): Sequence<java.awt.Component> = sequence {
+    private fun descendants(root: Component): Sequence<Component> = sequence {
         yield(root)
-        if (root is java.awt.Container) {
+        if (root is Container) {
             for (child in root.components) yieldAll(descendants(child))
         }
     }
 
     private fun sidePanelsOf(diff: KtxDiffPanel): List<KtxDiffSidePanel> =
         descendants(diff).filter { it is KtxDiffSidePanel }.map { it as KtxDiffSidePanel }.toList()
+
+    /** True when the side's card container currently shows its error card with error text. */
+    private fun isErrorCardShown(side: KtxDiffSidePanel): Boolean {
+        val canvas = side.canvas
+        val cards = descendants(side)
+            .filterIsInstance<JPanel>()
+            .firstOrNull { it.layout is CardLayout && canvas.parent === it }
+            ?: return false
+        val visible = cards.components.firstOrNull { it.isVisible } ?: return false
+        if (visible === canvas) return false
+        return descendants(visible).filterIsInstance<JTextArea>().any { it.text.isNotEmpty() }
+    }
 
     /** The unique combo box of a side matching [matches] (mip / channel are told apart by item type). */
     private fun comboOf(side: KtxDiffSidePanel, matches: (JComboBox<*>) -> Boolean): JComboBox<*> =
@@ -911,12 +761,10 @@ class KtxCompareTest : BasePlatformTestCase() {
 
     /**
      * The diff toolbar controls, found structurally: the diff panel's first child is its NORTH
-     * toolbar holding exactly one [JToggleButton] (sync) and one [JButton] (back). The label
-     * cross-check uses the same runtime bundle resolution the production code applied when it
-     * built the buttons, so it holds under any locale.
+     * toolbar holding exactly one [JToggleButton] (sync) and one [JButton] (back).
      */
     private fun diffToolbarControls(diff: KtxDiffPanel): Pair<JToggleButton, JButton> {
-        val toolbar = diff.components.firstOrNull() as? java.awt.Container
+        val toolbar = diff.components.firstOrNull() as? Container
             ?: error("the diff panel must start with a toolbar container")
         val toggles = toolbar.components.filterIsInstance<JToggleButton>()
         val buttons = toolbar.components.filterIsInstance<JButton>()
@@ -937,11 +785,7 @@ class KtxCompareTest : BasePlatformTestCase() {
         return toggle to back
     }
 
-    private fun awaitCondition(message: String, condition: () -> Boolean) {
-        PlatformTestUtil.waitWithEventsDispatching({ message }, { condition() }, 20)
-    }
-
-    /** The colours of the [radius=1] texel neighbourhood around (cx, cy), bounds-clamped. */
+    /** The colours of the texel neighbourhood around (cx, cy), bounds-clamped. */
     private fun neighborhoodColors(pixels: IntArray, width: Int, height: Int, cx: Int, cy: Int): Set<Int> {
         val colors = HashSet<Int>()
         for (dy in -1..1) {
@@ -955,9 +799,8 @@ class KtxCompareTest : BasePlatformTestCase() {
     }
 
     /**
-     * The layer/face/slice combos of a side in tree order. The mip combo holds [LevelItem]-like
-     * custom entries and the channel combo holds [ChannelView]s, so every combo whose first item
-     * is an [Int] is one of layer, face, slice — and they were added in that order.
+     * The layer/face/slice combos of a side in tree order: every combo whose first item is an
+     * [Int] is one of layer, face, slice — and they were added in that order.
      */
     private fun intCombosOf(side: KtxDiffSidePanel): List<JComboBox<*>> =
         descendants(side)
@@ -972,16 +815,7 @@ class KtxCompareTest : BasePlatformTestCase() {
     private fun tileColor(m: Int): Int =
         DecodedImage.argb(0xFF, (m * 27 + 8) and 0xFF, (m * 61 + 17) and 0xFF, 200)
 
-    /** [count] solid [4]×[4] tile images starting at image index [offset]. */
+    /** [count] solid 4x4 tile images starting at image index [offset]. */
     private fun multiImages(count: Int, offset: Int): List<IntArray> =
         List(count) { m -> IntArray(4 * 4) { tileColor(m + offset) } }
-
-    /** The 4x4 mip level 1 downsample of [gradient], with the same subsampling as the fixture factory. */
-    private fun level1Pixels(): IntArray =
-        IntArray(16) { i ->
-            val x = i % 4
-            val y = i / 4
-            // gradient(8, 8) samples pixel (2x, 2y): r = 2x*32, b = 2y*32, alpha 64.
-            DecodedImage.argb(0xFF, (x * 2) * 32, (y * 2) * 32, 64)
-        }
 }

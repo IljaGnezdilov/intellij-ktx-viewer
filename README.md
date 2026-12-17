@@ -73,18 +73,54 @@ Basis Universal encoder default to Zstandard, so this covers real UASTC textures
 - decoded levels are cached (256 MiB LRU), decoding runs in the background with a
   progress bar;
 - `Reload` re-reads the file after the asset is re-exported;
-- **Compare…** opens a second `.ktx`/`.ktx2` texture side by side with the current one; each
-  side has its own mip/layer/face/slice/channel selection, zoom controls and background
-  decoding. In compare mode the single-view toolbar (`Export PNG`, `Reload`) and the metadata
-  panel are hidden;
-- **Sync views** (toggle) keeps pan and zoom of both sides aligned by normalized UV
-  coordinates, so it also works for textures of different sizes; **Single view** returns to
-  the single texture as it was (changes made in compare mode are not carried over);
-- the compare state — the second file, both sides' selection and the sync toggle — is restored
-  when the tab is reopened; an unavailable second file silently falls back to the single view.
+- **Compare** two textures: select exactly two `.ktx`/`.ktx2` files in the Project view and
+  press **Ctrl+D** (the platform's Compare File Paths action). The first selected file becomes
+  the left side, the second the right one; the comparison opens in its own tab titled
+  `left ↔ right`. Any other selection keeps the platform's native Compare File Paths
+  behaviour;
+- in the comparison tab each side has its own mip/layer/face/slice/channel selection, zoom
+  controls and background decoding; a side that cannot be decoded shows its error card on
+  that side only;
+- **Sync views** (toggle) is on by default for a new comparison and keeps pan and zoom of both
+  sides aligned by normalized UV coordinates, so it also works for textures of different
+  sizes; toggling it turns synchronization off and on;
+- **Single view** closes the comparison tab and opens the left texture in the single-view
+  editor;
+- comparison tabs are ephemeral: they do not survive an IDE restart, and every Ctrl+D opens a
+  new tab. The comparison state — both sides' mip/layer/face/slice/channel selection, zoom
+  and the Sync views toggle — is carried over when the tab is split or moved to another tab
+  group (through the editor state);
+- texture versions in **VCS diffs** (Git Log, Local Changes) open in the same side-by-side view
+  with Sync views on by default; see
+  [Comparing textures in VCS diffs](#comparing-textures-in-vcs-diffs).
 
 Decoding is done in strips on a small pool of daemon threads, so a 2048×2048 ASTC
 texture opens in well under a second on a normal machine.
+
+### Comparing textures in VCS diffs
+
+The plugin registers a platform diff tool for KTX pairs, so a diff of two texture versions opens
+the same side-by-side view as the Ctrl+D comparison tab instead of the built-in binary diff:
+
+- **Git Log**: select two commits that contain the same `.ktx`/`.ktx2` file and choose
+  **Show Diff** (or compare a commit with the working copy);
+- **Local Changes** (Commit tool window): open the diff of a modified `.ktx`/`.ktx2` file.
+
+Each side keeps its own mip/layer/face/slice/channel selection, zoom controls and background
+decoding; a side that cannot be decoded shows its error card on that side only. The
+**Single view** button is not shown here: the diff window owns the tab, so closing the diff
+tab is the way back. The platform's diff toolbar (titles, navigation and diff options) stays
+native; the tool chooser no longer offers the binary view for KTX pairs, because the KTX tool
+suppresses the binary tool.
+
+Limitations — these stay on the native diff:
+
+- **Local History** revisions: the platform stores them as already decoded text documents,
+  with no public access to the original bytes;
+- added or deleted files (one side is empty) and **3-way merge** conflicts;
+- pairs where either side is not a KTX texture.
+
+Non-KTX diffs are unaffected: the built-in binary diff stays available for them.
 
 ## Limitations
 
@@ -169,7 +205,13 @@ decode/  TextureDecoder dispatch, parallel strip decoding
 ui/      ImageCanvas    zoom/pan, checkerboard, pixel hover, offscreen renderable
          ChannelRender  RGB/R/G/B/A views
          KtxInfoPanel   metadata panel
+         KtxToggleButton  flat toggle with an explicitly painted checked state
 editor/  KtxFileEditorProvider / KtxFileEditor / KtxEditorPanel / KtxEditorState
+         KtxDiffFileEditorProvider / KtxDiffFileEditor / KtxDiffPanel / KtxDiffSidePanel
+         KtxDiffVirtualFile / KtxDiffFileType / KtxDiffEditorState
+         KtxCompareFilesAction / KtxCompareActionInstaller
+         KtxDiffTool / KtxDiffViewer
+                          platform diff tool for KTX pairs in VCS diffs
 KtxViewerBundle (messages + _ru bundle)
 ```
 

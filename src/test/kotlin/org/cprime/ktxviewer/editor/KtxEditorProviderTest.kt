@@ -1,12 +1,15 @@
 package org.cprime.ktxviewer.editor
 
+import com.intellij.openapi.fileEditor.FileEditorPolicy
 import com.intellij.openapi.fileEditor.FileEditorProvider
 import com.intellij.openapi.fileTypes.FileTypeManager
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.openapi.vfs.VirtualFileWithoutContent
 import com.intellij.testFramework.PlatformTestUtil
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import org.cprime.ktxviewer.KtxFileType
+import org.cprime.ktxviewer.KtxViewerBundle
 import org.cprime.ktxviewer.TestTextures
 import org.cprime.ktxviewer.decode.DecodedImage
 import java.io.File
@@ -40,6 +43,46 @@ class KtxEditorProviderTest : BasePlatformTestCase() {
         assertFalse("png is rejected", provider.accept(project, addFile("c.png", ByteArray(8))))
         assertFalse("backup file is rejected", provider.accept(project, addFile("d.ktx.bak", ByteArray(8))))
         assertEquals("ktx-viewer", provider.getEditorTypeId())
+    }
+
+    fun testSingleViewProviderRejectsComparisonFile() {
+        val left = addFile("a.ktx", TestTextures.rgba8(2, 2, IntArray(4) { -1 }))
+        val right = addFile("b.ktx2", TestTextures.rgba8(2, 2, IntArray(4) { -1 }))
+        val diff = KtxDiffVirtualFile(left, right)
+
+        assertFalse(
+            "the single-view provider must not claim the synthetic comparison file",
+            KtxFileEditorProvider().accept(project, diff),
+        )
+        assertTrue(
+            "the diff provider must claim the synthetic comparison file",
+            KtxDiffFileEditorProvider().accept(project, diff),
+        )
+        assertFalse(
+            "the diff provider must reject ordinary textures",
+            KtxDiffFileEditorProvider().accept(project, left),
+        )
+        assertTrue("ktx is still accepted by the single-view provider", KtxFileEditorProvider().accept(project, left))
+
+        assertTrue("the comparison file must be contentless", diff is VirtualFileWithoutContent)
+        assertEquals("KTX Comparison", diff.fileType.name)
+        assertTrue("the comparison file type must stay binary", diff.fileType.isBinary)
+        assertTrue("the comparison file type must stay read-only", diff.fileType.isReadOnly)
+        assertEquals(
+            "the tab title must pair the two file names",
+            KtxViewerBundle.message("compare.tabTitle", "a.ktx", "b.ktx2"),
+            diff.name,
+        )
+        assertEquals("ktx-diff-viewer", KtxDiffFileEditorProvider().getEditorTypeId())
+        assertEquals(FileEditorPolicy.HIDE_OTHER_EDITORS, KtxDiffFileEditorProvider().getPolicy())
+    }
+
+    fun testDiffEditorProviderIsRegistered() {
+        val providers = FileEditorProvider.EP_FILE_EDITOR_PROVIDER.extensionList
+        assertTrue(
+            "the plugin.xml must register KtxDiffFileEditorProvider, found: $providers",
+            providers.any { it is KtxDiffFileEditorProvider },
+        )
     }
 
     fun testFileTypeIsRegisteredForBothExtensions() {
