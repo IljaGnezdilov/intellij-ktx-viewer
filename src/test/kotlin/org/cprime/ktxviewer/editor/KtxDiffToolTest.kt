@@ -13,6 +13,7 @@ import com.intellij.diff.requests.SimpleDiffRequest
 import com.intellij.diff.tools.binary.BinaryDiffTool
 import com.intellij.diff.tools.simple.SimpleDiffTool
 import com.intellij.diff.util.DiffUtil
+import com.intellij.icons.AllIcons
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.editor.EditorFactory
 import com.intellij.openapi.fileTypes.UnknownFileType
@@ -27,6 +28,7 @@ import org.cprime.ktxviewer.KtxViewerBundle
 import org.cprime.ktxviewer.TestTextures
 import org.cprime.ktxviewer.decode.DecodedImage
 import org.cprime.ktxviewer.ui.ImageCanvas
+import org.cprime.ktxviewer.ui.KtxToggleButton
 import java.awt.BorderLayout
 import java.awt.Component
 import java.awt.Container
@@ -35,7 +37,6 @@ import java.io.File
 import java.nio.file.Files
 import javax.imageio.ImageIO
 import javax.swing.JButton
-import javax.swing.JToggleButton
 import javax.swing.SwingUtilities
 
 /**
@@ -326,15 +327,17 @@ class KtxDiffToolTest : BasePlatformTestCase() {
 
         val toolbar = diffPanel.components.firstOrNull() as? Container
             ?: error("the diff panel must start with a toolbar container")
-        val toggles = toolbar.components.filterIsInstance<JToggleButton>()
+        val toggles = toolbar.components.filterIsInstance<KtxToggleButton>()
         val buttons = toolbar.components.filterIsInstance<JButton>()
         assertEquals("the diff toolbar must hold exactly one toggle", 1, toggles.size)
         assertEquals("the Single view button must be hidden in the diff context", 0, buttons.size)
-        assertEquals(
-            "the toggle must carry the compare.sync label",
-            KtxViewerBundle.message("compare.sync"),
-            toggles.single().text,
+        val toggle = toggles.single()
+        assertSame(
+            "the toggle must show the sync icon",
+            AllIcons.Diff.ArrowLeftRight,
+            toggle.icon,
         )
+        assertTrue("the toggle must be icon-only", toggle.text.isEmpty())
 
         assertSame(
             "the viewer must focus the panel's preferred component",

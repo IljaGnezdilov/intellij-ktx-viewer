@@ -60,8 +60,9 @@ Basis Universal encoder default to Zstandard, so this covers real UASTC textures
 
 **Viewer**
 
-- zoom with the mouse wheel (around the cursor), `+`/`−` buttons, **Fit** (`0`) and
-  **1:1** (`1`), drag to pan;
+- zoom with the mouse wheel (around the cursor), **Zoom in**/**Zoom out** buttons,
+  **Fit** (`0`) and **1:1** (`1`), drag to pan; toolbar buttons are icon-only, with the
+  caption in the tooltip;
 - checkerboard behind transparent texels;
 - channel view: RGB, or a single channel as greyscale (`R`, `G`, `B`, `A`) for normal,
   roughness and mask maps;
@@ -205,7 +206,10 @@ decode/  TextureDecoder dispatch, parallel strip decoding
 ui/      ImageCanvas    zoom/pan, checkerboard, pixel hover, offscreen renderable
          ChannelRender  RGB/R/G/B/A views
          KtxInfoPanel   metadata panel
-         KtxToggleButton  flat toggle with an explicitly painted checked state
+         KtxToolbarButton  flat button with self-painted hover/pressed tints, square icon mode
+         KtxToggleButton   flat square icon toggle with an explicitly painted checked state
+         KtxToolbarLayout  toolbar layout: left group, actions pinned right, wrap when narrow
+         KtxToolbar     toolbar factory: icon button, labeled button, icon toggle
 editor/  KtxFileEditorProvider / KtxFileEditor / KtxEditorPanel / KtxEditorState
          KtxDiffFileEditorProvider / KtxDiffFileEditor / KtxDiffPanel / KtxDiffSidePanel
          KtxDiffVirtualFile / KtxDiffFileType / KtxDiffEditorState

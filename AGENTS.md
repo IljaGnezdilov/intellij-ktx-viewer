@@ -88,8 +88,14 @@ decode/  TextureDecoder  dispatch + parallel strip decoding (one decoder instanc
 ui/      ImageCanvas     zoom/pan/checkerboard/pixel hover/offscreen renderable
          ChannelRender    RGB/R/G/B/A views
          KtxInfoPanel     metadata panel
-         KtxToggleButton  flat toggle with manually painted checked/hover/pressed state
-                          (compare "Sync views"), ported from XlsToggleButton
+         KtxToolbarButton flat button (port of XlsToolbarButton): self-painted hover/pressed
+                          tints, square icon mode, disabled-icon sync
+         KtxToggleButton  flat square icon toggle (port of XlsToggleButton; compare "Sync
+                          views"): normal/selected icon slots, self-painted pressed state
+         KtxToolbarLayout toolbar LayoutManager (port of XlsHeaderLayout): left group plus
+                          actions pinned right, actions wrap below when the width is tight
+         KtxToolbar       toolbar factory: iconButton / labeledButton / toggle (icon, tooltip,
+                          accessible name, margin, listener)
          UvViewSync       UvView/UvViewMath (UV <-> transform); UvViewSync (two-canvas sync,
                           re-entrancy guard)
 editor/  KtxFileEditorProvider / KtxFileEditor / KtxEditorPanel / KtxEditorState
@@ -185,8 +191,19 @@ it), and leave `plugin.xml` alone.
   panel without the back button keeping sync and hiding Single view, offscreen render to
   `build/reports/render/compare.png`), `KtxCompareFilesActionTest` (two-KTX interception,
   anchor/lead order, delegation to the original action), `KtxDiffEditorStateTest` (editor
-  state transfer/cache, canBeMergedWith, pending scale; no provider XML),
-  `KtxToggleButtonTest` (flat flags and painted checked state).
+  state transfer/cache, canBeMergedWith, pending scale; no provider XML).
+  `KtxCompareTest.diffToolbarControls` finds the diff toolbar controls as `KtxToggleButton` /
+  `KtxToolbarButton` and checks tooltip, accessible name, empty `text` and icon — not `text`.
+- Toolbar tests: `KtxToolbarLayoutTest` (JUnit 5 geometry: one row with right-pinned actions,
+  actions wrapping below the left group, multi-row wrap, preferred height growing as the width
+  drops, no overlaps, hidden left-group components skipped), `KtxToolbarButtonTest` (flat flags,
+  square and text preferred sizes, disabled icon, click action, hover/pressed/idle/disabled
+  paints), `KtxToggleButtonTest` (icon slots and disabled variants, square size, flat flags,
+  painted selected state, click-driven toggle), `KtxToolbarTest` (editor toolbar built on
+  `KtxToolbarLayout`; every toolbar button is a flat square icon-only `KtxToolbarButton` whose
+  tooltip doubles as the accessible name and matches the expected `AllIcons` icon; error-card
+  buttons keep visible captions with leading icons; the narrow toolbar wraps actions below the
+  left group).
 - Diff tool tests: `KtxDiffToolTest` (canShow matrix for local and revision pairs against
   mixed, empty and DocumentContent sides, three-content and no-project requests;
   BinaryDiffTool suppression in any tool order; pixel-exact decode of revision contents;
@@ -266,10 +283,25 @@ Only when explicitly asked to release:
   `onStateChanged` callback for `openInRightSplit`/New Window). New comparisons default to
   `syncViews = true`; a restored/cached state keeps the stored value (false stays false). The
   tab is still ephemeral (`mock://` light file is not resolvable on restart).
-- The Sync views toggle is `KtxToggleButton` (flat `JToggleButton` subclass): the platform UI
-  paints no checked state for a flat toggle, so it draws the pressed/hover background itself
-  (`JBUI.CurrentTheme.ActionButton`), ported from `XlsToggleButton` in xls-plugin. Do not
-  replace it with a plain `JToggleButton`.
+- All three toolbars (`KtxEditorPanel`, `KtxDiffSidePanel`, `KtxDiffPanel`) are a single
+  `JPanel(KtxToolbarLayout(leftCount = N))`: N is 10 for the editor and side panels (counting the
+  hidden layer/face/slice pairs) and 2 for the diff panel. Do not replace the layout with
+  `FlowLayout` (always reports one row, so the wrapped rows are clipped and the preferred height
+  goes stale) or `BorderLayout` with WEST/EAST (the groups overlap instead of wrapping when the
+  toolbar narrows). Toolbar controls come only from `KtxToolbar` (`iconButton`, `labeledButton`,
+  `toggle`), which wires the `AllIcons` icon, tooltip, accessible name, margin and listener the
+  same way. Icon-only buttons carry no text — the caption is the tooltip (and the accessible
+  name); only the error card uses `labeledButton` with a visible caption and a leading icon.
+- `KtxToolbarButton` and `KtxToggleButton` are flat subclasses that paint their own hover and
+  pressed tints (`JBUI.CurrentTheme.ActionButton`) and sync `disabledIcon` via
+  `IconLoader.getDisabledIcon`: the platform UI paints no checked state for a flat toggle and no
+  hover/pressed tint for a flat button. Both are ports of `XlsToolbarButton`/`XlsToggleButton`
+  in xls-plugin. `KtxToggleButton` is icon-only with `normalIcon`/`selectedIcon` slots
+  (`selectedIcon` defaults to `normalIcon`) and is always square. Do not replace them with plain
+  `JButton`/`JToggleButton`.
+- `AllIcons.Diff.Compare` and `AllIcons.Actions.ShowDiff` do not exist in the 2025.2 (252)
+  platform API, so the Sync views toggle uses `AllIcons.Diff.ArrowLeftRight` (Single view uses
+  `AllIcons.Actions.Back`). Compiling against 252 catches any icon that ships only in newer IDEs.
 - `KtxEditorPanel`/`KtxEditorState` are single-view only: the in-editor Compare button, file
   chooser, `startCompare`/`exitCompare`/`isComparing` and the compare fields of
   `KtxEditorState` are gone; comparison state lives in `KtxDiffEditorState`. The Single view

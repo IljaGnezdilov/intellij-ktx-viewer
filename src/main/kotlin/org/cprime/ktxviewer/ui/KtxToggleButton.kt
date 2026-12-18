@@ -1,21 +1,31 @@
 package org.cprime.ktxviewer.ui
 
+import com.intellij.openapi.util.IconLoader
 import com.intellij.util.ui.JBUI
+import java.awt.Dimension
 import java.awt.Graphics
 import java.awt.Graphics2D
 import java.awt.RenderingHints
+import javax.swing.Icon
 import javax.swing.JToggleButton
 
 /**
- * Flat toggle button whose checked state is painted explicitly.
+ * Flat icon toggle for the editor and comparison toolbars.
  *
  * The platform button UI does not paint a selected toggle in the flat outline style used by the
- * editor toolbar, so an active toggle would be indistinguishable from an idle one. The state is
- * drawn here, before the text, with the same pressed/hover colours the toolbar buttons use
- * ([JBUI.CurrentTheme.ActionButton]); the technique is the one used by `XlsToggleButton` in
- * xls-plugin.
+ * toolbars, so an active toggle would be indistinguishable from an idle one. The state is drawn
+ * here, before the icon: the selected state gets the pressed background of the toolbar buttons
+ * ([JBUI.CurrentTheme.ActionButton]). The button carries no text — the caption is its tooltip
+ * (see [KtxToolbar.toggle]).
+ *
+ * [selectedIcon] defaults to [normalIcon]: the icon set has no selected variant of the sync
+ * arrows, so the pressed background is what marks the active state. The technique and the
+ * disabled-icon sync are the ones used by `XlsToggleButton` in xls-plugin.
  */
-class KtxToggleButton(text: String) : JToggleButton(text) {
+class KtxToggleButton(
+    private val normalIcon: Icon,
+    private val selectedIcon: Icon = normalIcon,
+) : JToggleButton() {
 
     init {
         isFocusable = false
@@ -24,6 +34,24 @@ class KtxToggleButton(text: String) : JToggleButton(text) {
         isBorderPainted = false
         isRolloverEnabled = true
         isFocusPainted = false
+        // A click changes the button model, never a selected flag on this class, so the states
+        // live in the standard icon slots: the button UI picks the icon from the model
+        // (BasicToggleButtonUI), which keeps the swap working for real clicks as well. The
+        // disabled variants keep the flat look honest, like in KtxToolbarButton.
+        setIcon(normalIcon)
+        setSelectedIcon(selectedIcon)
+        setDisabledSelectedIcon(IconLoader.getDisabledIcon(selectedIcon))
+    }
+
+    override fun getPreferredSize(): Dimension {
+        val size = super.getPreferredSize()
+        return Dimension(size.height, size.height)
+    }
+
+    /** Same disabled-icon sync as [KtxToolbarButton]: a flat button greys nothing by itself. */
+    override fun setIcon(icon: Icon?) {
+        super.setIcon(icon)
+        disabledIcon = icon?.let { IconLoader.getDisabledIcon(it) }
     }
 
     override fun paintComponent(g: Graphics) {

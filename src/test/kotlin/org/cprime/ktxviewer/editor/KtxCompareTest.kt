@@ -1,5 +1,6 @@
 package org.cprime.ktxviewer.editor
 
+import com.intellij.icons.AllIcons
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.fileEditor.FileEditorProvider
@@ -10,18 +11,24 @@ import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.testFramework.PlatformTestUtil
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import com.intellij.ui.components.JBLabel
+import com.intellij.util.ui.JBUI
 import org.cprime.ktxviewer.KtxViewerBundle
 import org.cprime.ktxviewer.TestTextures
 import org.cprime.ktxviewer.decode.DecodedImage
 import org.cprime.ktxviewer.ui.ChannelView
+import org.cprime.ktxviewer.ui.KtxToggleButton
+import org.cprime.ktxviewer.ui.KtxToolbarButton
+import org.cprime.ktxviewer.ui.KtxToolbarLayout
 import java.awt.BorderLayout
 import java.awt.CardLayout
 import java.awt.Component
 import java.awt.Container
+import java.awt.Rectangle
 import java.awt.image.BufferedImage
 import java.io.File
 import java.nio.file.Files
 import javax.imageio.ImageIO
+import javax.swing.Icon
 import javax.swing.JButton
 import javax.swing.JComboBox
 import javax.swing.JPanel
@@ -186,8 +193,8 @@ class KtxCompareTest : BasePlatformTestCase() {
 
     fun testPanelWithoutBackButtonKeepsSyncAndHidesExitButton() {
         // The VCS diff tool embeds the panel with showBackButton = false: the Single view button
-        // (compare.back) must not exist in the diff context, while the sync toggle keeps driving
-        // the real UV wiring.
+        // (compare.back) must not exist in the diff context, while the sync icon toggle keeps
+        // driving the real UV wiring.
         val left = addFile("no-back-left.ktx", TestTextures.rgba8(8, 8, gradient(8, 8)))
         val right = addFile("no-back-right.ktx2", TestTextures.zstdKtx2(16, 4, gradient(16, 4)))
         val panel = KtxDiffPanel(project, left, right, KtxDiffEditorState(), showBackButton = false)
@@ -205,9 +212,20 @@ class KtxCompareTest : BasePlatformTestCase() {
         assertEquals("the no-back panel must not create the Single view button", 0, buttons.size)
         val toggle = toggles.single()
         assertEquals(
-            "the toggle must carry the compare.sync label",
+            "the toggle tooltip must carry the compare.sync.tooltip label",
+            KtxViewerBundle.message("compare.sync.tooltip"),
+            toggle.toolTipText,
+        )
+        assertEquals(
+            "the toggle accessible name must carry the compare.sync label",
             KtxViewerBundle.message("compare.sync"),
-            toggle.text,
+            toggle.accessibleContext.accessibleName,
+        )
+        assertTrue("the toggle must be icon-only", toggle.text.isEmpty())
+        assertSame(
+            "the toggle must show the sync icon",
+            AllIcons.Diff.ArrowLeftRight,
+            toggle.icon,
         )
         assertTrue("sync must start enabled", panel.isSyncEnabled())
         assertTrue("the sync toggle must start selected", toggle.isSelected)
@@ -670,6 +688,115 @@ class KtxCompareTest : BasePlatformTestCase() {
         assertEquals("spanU must match after a sync-enabled restore", leftView.spanU, rightView.spanU, 1e-6)
     }
 
+    // ---------------------------------------------------------------- side toolbar
+
+    fun testSideToolbarButtonsAreIdeaStyled() {
+        val fixture = openReadyDiff()
+        val panel = fixture.panel
+        panel.setSize(1400, 800)
+        layoutRecursively(panel)
+        spinEventQueue(5)
+
+        val leftSide = sidePanelsOf(panel).first { it.canvas === panel.leftCanvas() }
+        val sideToolbar = leftSide.components.firstOrNull() as? Container
+            ?: error("the side panel must start with a toolbar container")
+        assertTrue(
+            "the side toolbar must use KtxToolbarLayout, found ${sideToolbar.layout}",
+            sideToolbar.layout is KtxToolbarLayout,
+        )
+
+        // Every plain button of the side is a flat toolbar button; combos are JComboBox.
+        val buttons = sideToolbarButtons(leftSide)
+        assertTrue("the side must contain toolbar buttons", buttons.isNotEmpty())
+        for (button in buttons) {
+            assertTrue(
+                "every side button must be a KtxToolbarButton, found ${button.javaClass.name} '${button.text}'",
+                button is KtxToolbarButton,
+            )
+        }
+        assertEquals("the side toolbar must hold four action buttons", 4, buttons.size)
+
+        for (button in buttons) {
+            assertTrue("the side button must be icon-only: '${button.text}'", button.text.isEmpty())
+            assertFalse("the side button must be flat, not filled", button.isContentAreaFilled)
+            assertFalse("the side button must be flat, not bordered", button.isBorderPainted)
+            val preferred = button.preferredSize
+            assertTrue(
+                "the side button must be square: $preferred",
+                preferred.width > 0 && preferred.width == preferred.height,
+            )
+            assertNotNull("the side button must have a tooltip", button.toolTipText)
+            assertEquals(
+                "the tooltip must double as the accessible name",
+                button.toolTipText,
+                button.accessibleContext.accessibleName,
+            )
+        }
+
+        assertSideIcon(buttons, AllIcons.General.ZoomOut, "toolbar.zoomOut")
+        assertSideIcon(buttons, AllIcons.General.ZoomIn, "toolbar.zoomIn")
+        assertSideIcon(buttons, AllIcons.General.FitContent, "toolbar.fit")
+        assertSideIcon(buttons, AllIcons.General.ActualZoom, "toolbar.actual")
+
+        // Clicking zoom-in must drive the real canvas zoom, not just flip a flag.
+        val zoomIn = buttons.single { it.icon === AllIcons.General.ZoomIn }
+        assertTrue("the zoom-in button must be enabled", zoomIn.isEnabled)
+        val before = leftSide.canvas.currentScale
+        zoomIn.doClick()
+        val after = leftSide.canvas.currentScale
+        assertTrue("clicking zoom-in must increase the canvas scale: $before -> $after", after > before)
+    }
+
+    fun testSideToolbarWrapsBelowCombosWhenNarrow() {
+        val fixture = openReadyDiff()
+        val panel = fixture.panel
+        panel.setSize(1400, 800)
+        layoutRecursively(panel)
+
+        val leftSide = sidePanelsOf(panel).first { it.canvas === panel.leftCanvas() }
+        val sideToolbar = leftSide.components.firstOrNull() as? Container
+            ?: error("the side panel must start with a toolbar container")
+        val zoomOut = sideToolbarButtons(leftSide).single { it.icon === AllIcons.General.ZoomOut }
+        val mipCombo = descendants(leftSide)
+            .filterIsInstance<JComboBox<*>>()
+            .first { it.isVisible }
+
+        leftSide.setSize(JBUI.scale(420), JBUI.scale(600))
+        layoutRecursively(leftSide)
+        assertTrue(
+            "the narrow side toolbar must place the actions below the left group",
+            zoomOut.bounds.y >= mipCombo.bounds.y + mipCombo.bounds.height,
+        )
+        assertFalse(
+            "the wrapped action must not overlap the left group: ${zoomOut.bounds} vs ${mipCombo.bounds}",
+            Rectangle(zoomOut.bounds).intersects(Rectangle(mipCombo.bounds)),
+        )
+        // The wrapped row must stay inside the height allocated to the side toolbar. The preferred
+        // height itself is deterministic here: KtxToolbarLayout estimates the width from the
+        // side panel, which has already been resized.
+        val narrowPreferredHeight = sideToolbar.preferredSize.height
+        assertTrue(
+            "wrapped zoom-out row must fit inside the side toolbar height: " +
+                "${zoomOut.bounds} vs ${sideToolbar.height}",
+            zoomOut.bounds.y + zoomOut.bounds.height <= sideToolbar.height,
+        )
+
+        leftSide.setSize(JBUI.scale(1400), JBUI.scale(600))
+        layoutRecursively(leftSide)
+        val widePreferredHeight = sideToolbar.preferredSize.height
+        assertTrue(
+            "the wrapped side toolbar must be taller than the single-row one: " +
+                "$narrowPreferredHeight vs $widePreferredHeight",
+            narrowPreferredHeight > widePreferredHeight,
+        )
+        assertTrue(
+            "the wide side toolbar must put the actions on the same row as the left group: " +
+                "${zoomOut.bounds} vs ${mipCombo.bounds}",
+            zoomOut.bounds.y < mipCombo.bounds.y + mipCombo.bounds.height &&
+                mipCombo.bounds.y < zoomOut.bounds.y + zoomOut.bounds.height,
+        )
+    }
+
     // ---------------------------------------------------------------- side errors
 
     fun testBrokenSideShowsErrorCardAndPanelStaysAlive() {
@@ -839,6 +966,32 @@ class KtxCompareTest : BasePlatformTestCase() {
         return descendants(visible).filterIsInstance<JTextArea>().any { it.text.isNotEmpty() }
     }
 
+    /** Every plain button of a side: combo internals (e.g. the arrow button) are not toolbar buttons. */
+    private fun sideToolbarButtons(side: KtxDiffSidePanel): List<JButton> =
+        descendants(side)
+            .filterIsInstance<JButton>()
+            .filter { !isInsideCombo(it) }
+            .toList()
+
+    private fun assertSideIcon(buttons: List<JButton>, icon: Icon, messageKey: String) {
+        val button = buttons.single { it.icon === icon }
+        assertSame("the button must show the $messageKey icon", icon, button.icon)
+        assertEquals(
+            "the button tooltip must carry $messageKey",
+            KtxViewerBundle.message(messageKey),
+            button.toolTipText,
+        )
+    }
+
+    private fun isInsideCombo(component: Component): Boolean {
+        var parent = component.parent
+        while (parent != null) {
+            if (parent is JComboBox<*>) return true
+            parent = parent.parent
+        }
+        return false
+    }
+
     /** The unique combo box of a side matching [matches] (mip / channel are told apart by item type). */
     private fun comboOf(side: KtxDiffSidePanel, matches: (JComboBox<*>) -> Boolean): JComboBox<*> =
         descendants(side)
@@ -848,26 +1001,49 @@ class KtxCompareTest : BasePlatformTestCase() {
 
     /**
      * The diff toolbar controls, found structurally: the diff panel's first child is its NORTH
-     * toolbar holding exactly one [JToggleButton] (sync) and one [JButton] (back).
+     * toolbar holding exactly one [KtxToggleButton] (sync) and one [KtxToolbarButton] (Single
+     * view). Both are icon-only: the caption lives in the tooltip and accessible name.
      */
     private fun diffToolbarControls(diff: KtxDiffPanel): Pair<JToggleButton, JButton> {
         val toolbar = diff.components.firstOrNull() as? Container
             ?: error("the diff panel must start with a toolbar container")
-        val toggles = toolbar.components.filterIsInstance<JToggleButton>()
-        val buttons = toolbar.components.filterIsInstance<JButton>()
+        val toggles = toolbar.components.filterIsInstance<KtxToggleButton>()
+        val buttons = toolbar.components.filterIsInstance<KtxToolbarButton>()
         assertEquals("the diff toolbar must hold exactly one sync toggle", 1, toggles.size)
-        assertEquals("the diff toolbar must hold exactly one back button", 1, buttons.size)
+        assertEquals("the diff toolbar must hold exactly one Single view button", 1, buttons.size)
         val toggle = toggles.single()
         val back = buttons.single()
         assertEquals(
-            "the toggle must carry the compare.sync label",
-            KtxViewerBundle.message("compare.sync"),
-            toggle.text,
+            "the toggle tooltip must carry the compare.sync.tooltip label",
+            KtxViewerBundle.message("compare.sync.tooltip"),
+            toggle.toolTipText,
         )
         assertEquals(
-            "the back button must carry the compare.back label",
+            "the toggle accessible name must carry the compare.sync label",
+            KtxViewerBundle.message("compare.sync"),
+            toggle.accessibleContext.accessibleName,
+        )
+        assertTrue("the toggle must be icon-only", toggle.text.isEmpty())
+        assertSame(
+            "the toggle must show the sync icon",
+            AllIcons.Diff.ArrowLeftRight,
+            toggle.icon,
+        )
+        assertEquals(
+            "the Single view button tooltip must carry the compare.back label",
             KtxViewerBundle.message("compare.back"),
-            back.text,
+            back.toolTipText,
+        )
+        assertEquals(
+            "the Single view button accessible name must carry the compare.back label",
+            KtxViewerBundle.message("compare.back"),
+            back.accessibleContext.accessibleName,
+        )
+        assertTrue("the Single view button must be icon-only", back.text.isEmpty())
+        assertSame(
+            "the Single view button must show the back icon",
+            AllIcons.Actions.Back,
+            back.icon,
         )
         return toggle to back
     }

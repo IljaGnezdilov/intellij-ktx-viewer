@@ -1,5 +1,6 @@
 package org.cprime.ktxviewer.editor
 
+import com.intellij.icons.AllIcons
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.Logger
@@ -25,18 +26,18 @@ import org.cprime.ktxviewer.ui.ChannelRender
 import org.cprime.ktxviewer.ui.ChannelView
 import org.cprime.ktxviewer.ui.ImageCanvas
 import org.cprime.ktxviewer.ui.KtxInfoPanel
+import org.cprime.ktxviewer.ui.KtxToolbar
+import org.cprime.ktxviewer.ui.KtxToolbarLayout
 import java.awt.BorderLayout
 import java.awt.CardLayout
 import java.awt.Component
 import java.awt.Dimension
 import java.awt.FlowLayout
 import java.awt.Font
-import java.awt.Insets
 import java.io.File
 import javax.imageio.ImageIO
 import javax.swing.BorderFactory
 import javax.swing.DefaultListCellRenderer
-import javax.swing.JButton
 import javax.swing.JComboBox
 import javax.swing.JComponent
 import javax.swing.JList
@@ -100,15 +101,15 @@ class KtxEditorPanel(
     // ------------------------------------------------------------------ UI construction
 
     private fun createToolbar(): JComponent {
-        val panel = JPanel(BorderLayout())
+        // leftCount = 10 is the number of left slots, including the hidden layer/face/slice pairs.
+        val panel = JPanel(KtxToolbarLayout(leftCount = 10))
         panel.border = JBUI.Borders.empty(4, 6)
 
-        val left = JPanel(FlowLayout(FlowLayout.LEFT, 6, 0))
-        left.add(JBLabel(KtxViewerBundle.message("toolbar.mip")))
+        panel.add(JBLabel(KtxViewerBundle.message("toolbar.mip")))
         mipCombo.isFocusable = false
         mipCombo.preferredSize = Dimension(JBUI.scale(160), mipCombo.preferredSize.height)
         mipCombo.addActionListener { onLevelSelected() }
-        left.add(mipCombo)
+        panel.add(mipCombo)
 
         layerCombo.isFocusable = false
         layerCombo.addActionListener { if (!updatingUi) requestDecode() }
@@ -118,10 +119,10 @@ class KtxEditorPanel(
         sliceCombo.addActionListener { if (!updatingUi) requestDecode() }
         for (part in listOf(layerLabel, layerCombo, faceLabel, faceCombo, sliceLabel, sliceCombo)) {
             part.isVisible = false
-            left.add(part)
+            panel.add(part)
         }
 
-        left.add(JBLabel(KtxViewerBundle.message("toolbar.channel")))
+        panel.add(JBLabel(KtxViewerBundle.message("toolbar.channel")))
         channelCombo.isFocusable = false
         for (view in ChannelView.entries) channelCombo.addItem(view)
         channelCombo.renderer = object : DefaultListCellRenderer() {
@@ -138,30 +139,43 @@ class KtxEditorPanel(
             }
         }
         channelCombo.addActionListener { if (!updatingUi) showCurrent(keepZoom = true) }
-        left.add(channelCombo)
+        panel.add(channelCombo)
 
-        val right = JPanel(FlowLayout(FlowLayout.RIGHT, 4, 0))
-        right.add(createButton("\u2212") { canvas.zoomOut() })
+        panel.add(
+            KtxToolbar.iconButton(AllIcons.General.ZoomOut, KtxViewerBundle.message("toolbar.zoomOut")) {
+                canvas.zoomOut()
+            },
+        )
         zoomLabel.horizontalAlignment = SwingConstants.CENTER
         zoomLabel.preferredSize = Dimension(JBUI.scale(56), zoomLabel.preferredSize.height)
-        right.add(zoomLabel)
-        right.add(createButton("+") { canvas.zoomIn() })
-        right.add(createButton(KtxViewerBundle.message("toolbar.fit")) { canvas.fit() })
-        right.add(createButton(KtxViewerBundle.message("toolbar.actual")) { canvas.actualSize() })
-        right.add(createButton(KtxViewerBundle.message("toolbar.export")) { exportPng() })
-        right.add(createButton(KtxViewerBundle.message("toolbar.reload")) { load() })
+        panel.add(zoomLabel)
+        panel.add(
+            KtxToolbar.iconButton(AllIcons.General.ZoomIn, KtxViewerBundle.message("toolbar.zoomIn")) {
+                canvas.zoomIn()
+            },
+        )
+        panel.add(
+            KtxToolbar.iconButton(AllIcons.General.FitContent, KtxViewerBundle.message("toolbar.fit")) {
+                canvas.fit()
+            },
+        )
+        panel.add(
+            KtxToolbar.iconButton(AllIcons.General.ActualZoom, KtxViewerBundle.message("toolbar.actual")) {
+                canvas.actualSize()
+            },
+        )
+        panel.add(
+            KtxToolbar.iconButton(AllIcons.General.Export, KtxViewerBundle.message("toolbar.export")) {
+                exportPng()
+            },
+        )
+        panel.add(
+            KtxToolbar.iconButton(AllIcons.Actions.Refresh, KtxViewerBundle.message("toolbar.reload")) {
+                load()
+            },
+        )
 
-        panel.add(left, BorderLayout.WEST)
-        panel.add(right, BorderLayout.EAST)
         return panel
-    }
-
-    private fun createButton(text: String, action: () -> Unit): JButton {
-        val button = JButton(text)
-        button.isFocusable = false
-        button.margin = Insets(2, 8, 2, 8)
-        button.addActionListener { action() }
-        return button
     }
 
     private fun createCards(): JComponent {
@@ -202,8 +216,18 @@ class KtxEditorPanel(
         body.add(errorText, BorderLayout.CENTER)
 
         val buttons = JPanel(FlowLayout(FlowLayout.LEFT, 8, 0))
-        buttons.add(createButton(KtxViewerBundle.message("toolbar.reload")) { load() })
-        buttons.add(createButton(KtxViewerBundle.message("toolbar.openInSystem")) { openInSystem() })
+        buttons.add(
+            KtxToolbar.labeledButton(
+                KtxViewerBundle.message("toolbar.reload"),
+                AllIcons.Actions.Refresh,
+            ) { load() },
+        )
+        buttons.add(
+            KtxToolbar.labeledButton(
+                KtxViewerBundle.message("toolbar.openInSystem"),
+                AllIcons.Ide.External_link_arrow,
+            ) { openInSystem() },
+        )
 
         val panel = JPanel(BorderLayout(0, 12))
         panel.border = JBUI.Borders.empty(28)
