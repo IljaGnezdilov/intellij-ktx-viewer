@@ -35,6 +35,13 @@ class ImageCanvas : JComponent() {
     var onPixelHovered: ((x: Int, y: Int, argb: Int) -> Unit)? = null
     var onZoomChanged: ((Double) -> Unit)? = null
 
+    /**
+     * Notified after a user or command view change: pan drag, wheel zoom, [zoomIn], [zoomOut],
+     * [fit], [actualSize]. Never called from [showImage], [replaceImage], [setScale], [setUvView]
+     * or the pending-scale fit path.
+     */
+    var onViewChanged: (() -> Unit)? = null
+
     private var image: BufferedImage? = null
     private var pixels: IntArray = IntArray(0)
 
@@ -77,7 +84,13 @@ class ImageCanvas : JComponent() {
     }
 
     /** Fits the image into the viewport without zooming in beyond 8x. */
-    fun fit() {
+    fun fit() = fitInternal(notify = true)
+
+    /**
+     * The fit body; [notify] selects whether a command-driven call reports the new view. The
+     * pending path from [showImage] passes false so a freshly shown image is silent.
+     */
+    private fun fitInternal(notify: Boolean) {
         val current = image ?: run {
             repaint()
             return
@@ -91,6 +104,7 @@ class ImageCanvas : JComponent() {
         center()
         notifyZoom()
         repaint()
+        if (notify) onViewChanged?.invoke()
     }
 
     /** Shows one image pixel as one screen pixel. */
@@ -101,6 +115,7 @@ class ImageCanvas : JComponent() {
         notifyZoom()
         repaint()
         hoverAt(lastMouse)
+        onViewChanged?.invoke()
     }
 
     fun zoomIn() = zoomBy(1.25, Point(width / 2, height / 2))
@@ -124,6 +139,7 @@ class ImageCanvas : JComponent() {
         notifyZoom()
         repaint()
         hoverAt(anchor)
+        onViewChanged?.invoke()
     }
 
     private fun notifyZoom() {
@@ -203,6 +219,7 @@ class ImageCanvas : JComponent() {
                 originX = dragOriginX + event.x - dragStart.x
                 originY = dragOriginY + event.y - dragStart.y
                 repaint()
+                onViewChanged?.invoke()
             }
 
             override fun mouseMoved(event: MouseEvent) = hoverAt(event.point)
@@ -307,7 +324,8 @@ class ImageCanvas : JComponent() {
         if (fitPending) {
             fitPending = false
             pendingScale = null
-            fit()
+            // Silent fit path: showing an image must not look like a user view change.
+            fitInternal(notify = false)
             return
         }
         pendingScale?.let {
@@ -319,6 +337,33 @@ class ImageCanvas : JComponent() {
         }
     }
 
+    /**
+     * The visible part of the image as a UV view, or null when there is no image or the canvas has
+     * no real bounds yet.
+     */
+    fun uvView(): UvView? {
+        val current = image ?: return null
+        if (width <= 0 || height <= 0) return null
+        return UvViewMath.toUvView(current.width, current.height, width, height, scale, originX, originY)
+    }
+
+    /**
+     * Applies a UV view: (centerU, centerV) goes into the centre of the viewport, the scale is
+     * computed from spanU and clamped into [UvViewMath.MIN_SCALE..UvViewMath.MAX_SCALE].
+     * Notifies [onZoomChanged] and repaints; does not notify [onViewChanged]. A no-op without an
+     * image or without real bounds; leaves any pending scale/fit untouched.
+     */
+    fun setUvView(view: UvView) {
+        val current = image ?: return
+        if (width <= 0 || height <= 0) return
+        val transform = UvViewMath.toTransform(current.width, current.height, width, height, view)
+        scale = transform.scale
+        originX = transform.originX
+        originY = transform.originY
+        notifyZoom()
+        repaint()
+    }
+
     override fun doLayout() {
         super.doLayout()
         // The first layout happens after the texture was set, so fit/zoom can use real bounds.
@@ -326,8 +371,8 @@ class ImageCanvas : JComponent() {
     }
 
     private companion object {
-        const val MIN_SCALE = 0.02
-        const val MAX_SCALE = 32.0
+        const val MIN_SCALE = UvViewMath.MIN_SCALE
+        const val MAX_SCALE = UvViewMath.MAX_SCALE
 
         fun createCheckerPaint(): TexturePaint {
             val square = 8

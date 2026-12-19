@@ -88,7 +88,32 @@ decode/  TextureDecoder  dispatch + parallel strip decoding (one decoder instanc
 ui/      ImageCanvas     zoom/pan/checkerboard/pixel hover/offscreen renderable
          ChannelRender    RGB/R/G/B/A views
          KtxInfoPanel     metadata panel
+         KtxToggleButton  flat toggle with manually painted checked/hover/pressed state
+                          (compare "Sync views"), ported from XlsToggleButton
+         UvViewSync       UvView/UvViewMath (UV <-> transform); UvViewSync (two-canvas sync,
+                          re-entrancy guard)
 editor/  KtxFileEditorProvider / KtxFileEditor / KtxEditorPanel / KtxEditorState
+                          single-view editor; KtxEditorState carries no compare fields
+         KtxDiffFileEditorProvider / KtxDiffFileEditor / KtxDiffEditorState
+                          comparison tab (editor id ktx-diff-viewer, HIDE_OTHER_EDITORS);
+                          provider accepts only KtxDiffVirtualFile; view state is carried by
+                          FileEditor.getState/setState and cached on KtxDiffVirtualFile.lastState
+                          so split/move preserve it
+         KtxDiffVirtualFile / KtxDiffFileType
+                          synthetic LightVirtualFile + VirtualFileWithoutContent and the
+                          unregistered binary/read-only "KTX Comparison" type
+         KtxDiffPanel     comparison tab content: two sides in a JBSplitter, Sync views
+                          toggle, UvViewSync wiring, captureState/restoreState
+         KtxDiffSidePanel one side: own combos/canvas/decode/LRU 128 MiB, own error card
+         KtxCompareFilesAction / KtxCompareActionInstaller
+                          replaces CompareTwoFiles (Ctrl+D) via ActionManager.replaceAction
+                          and opens a comparison tab for exactly two KTX files in the
+                          Project view; delegates everything else to the original
+         KtxDiffTool / KtxDiffViewer
+                          EP com.intellij.diff.DiffTool (Git Log/Local Changes diffs);
+                          FrameDiffTool + SuppressiveDiffTool(BinaryDiffTool); sides come from
+                          FileContent.getFile(); embeds KtxDiffPanel(showBackButton = false)
+         KtxErrorText     shared describeError
 KtxViewerBundle (messages + _ru bundle)
 ```
 
@@ -155,7 +180,20 @@ it), and leave `plugin.xml` alone.
 - `DebugDumpTest` is a development helper: `-Dktx.dump=<file>` writes the decoded PNG to the temp
   dir, `-Dktx.file=<file> -Dktx.oracle=<prefix>` compares texels against a raw RGBA dump produced
   by an independent decoder. `AstcDecoder.diagnostics` fills `lastBlockDescription` per block.
-- After canvas changes, run `test` and inspect `build/reports/render/*.png`.
+- Comparison tests: `KtxCompareTest` (comparison tab: state round trip, sync default and
+  restore, Single view closing the tab and opening the left texture, broken side error card,
+  panel without the back button keeping sync and hiding Single view, offscreen render to
+  `build/reports/render/compare.png`), `KtxCompareFilesActionTest` (two-KTX interception,
+  anchor/lead order, delegation to the original action), `KtxDiffEditorStateTest` (editor
+  state transfer/cache, canBeMergedWith, pending scale; no provider XML),
+  `KtxToggleButtonTest` (flat flags and painted checked state).
+- Diff tool tests: `KtxDiffToolTest` (canShow matrix for local and revision pairs against
+  mixed, empty and DocumentContent sides, three-content and no-project requests;
+  BinaryDiffTool suppression in any tool order; pixel-exact decode of revision contents;
+  hidden Single view button and default Sync views; dispose safety; EP registration and order
+  before BinaryDiffTool; offscreen render to `build/reports/render/diff-tool.png`).
+- After canvas changes, run `test` and inspect `build/reports/render/*.png` (including
+  `compare.png` and `diff-tool.png`).
 
 ## Release checklist
 
@@ -195,5 +233,74 @@ Only when explicitly asked to release:
   extension in `accept()`, so another plugin that wins the extension association does not hide the
   viewer. Never turn `KtxFileType` into a text type: that would index textures and offer the text
   editor as the default.
+- Each compare side owns its own `KtxTexture` and its own 128 MiB LRU cache; never share a
+  texture or a decompressor between sides (`ZstdDecompressor` is stateful, see above).
+- `ImageCanvas.setUvView` is a silent apply: it notifies `onZoomChanged` and repaints, not
+  `onViewChanged`. `onViewChanged` fires only for user/command view changes (pan, wheel, zoom
+  buttons, fit, 1:1). The sync invariant is matching UV centre and `spanU`; the target scale is
+  clamped into `[0.02, 32]`, so on a clamp the centre stays exact while the visible width may
+  diverge. Because a mip/layer/face/slice change re-shows the image silently, the side reports
+  it through `KtxDiffSidePanel.onImageShown` and `KtxDiffPanel` re-runs
+  `syncFromLeft`/`syncFromRight` when Sync views is enabled, so both sides stay aligned
+  without user interaction.
+- `CompareTwoFiles` (Ctrl+D, "Compare File Paths") is replaced once per classloader by
+  `KtxCompareFilesAction` through the public `ActionManager.replaceAction`, installed from
+  `KtxCompareActionInstaller` (a `postStartupActivity`). It opens the comparison tab only for
+  exactly two distinct `.ktx`/`.ktx2` files selected in the Project view tree; the selection
+  anchor is the left side and the lead is the right side, falling back to `VIRTUAL_FILE_ARRAY`
+  order when the tree paths cannot be resolved. `update()` always delegates to the original,
+  and every other context (0/1/3+ files, non-KTX, directories, another component) delegates
+  to the original action unchanged — do not add a separate plugin action on Ctrl+D, that
+  conflicts with the keymap and ignores user remaps.
+- The comparison tab is backed by `KtxDiffVirtualFile`: a `LightVirtualFile` +
+  `VirtualFileWithoutContent` with the unregistered binary/read-only `KtxDiffFileType`, served
+  by `ktx-diff-viewer` (`KtxDiffFileEditorProvider`, `HIDE_OTHER_EDITORS`).
+  `KtxFileEditorProvider.accept` must reject `KtxDiffVirtualFile`: the synthetic file name
+  ends with the right texture's extension, so the texture provider would otherwise claim the
+  tab. The tab is ephemeral: it is not restored after an IDE restart, and every Ctrl+D opens
+  a new tab (duplicates are not searched for).
+- Do not add `FileEditorProvider.readState/writeState` to `KtxDiffFileEditorProvider`: the old
+  `readState` overload is deprecated in 263 and there is no 252-compatible replacement; state
+  transfer (split/opposite tab group) goes through `KtxDiffFileEditor.getState` caching into
+  `KtxDiffVirtualFile.lastState`, read by the editor constructor (and kept fresh by the panel's
+  `onStateChanged` callback for `openInRightSplit`/New Window). New comparisons default to
+  `syncViews = true`; a restored/cached state keeps the stored value (false stays false). The
+  tab is still ephemeral (`mock://` light file is not resolvable on restart).
+- The Sync views toggle is `KtxToggleButton` (flat `JToggleButton` subclass): the platform UI
+  paints no checked state for a flat toggle, so it draws the pressed/hover background itself
+  (`JBUI.CurrentTheme.ActionButton`), ported from `XlsToggleButton` in xls-plugin. Do not
+  replace it with a plain `JToggleButton`.
+- `KtxEditorPanel`/`KtxEditorState` are single-view only: the in-editor Compare button, file
+  chooser, `startCompare`/`exitCompare`/`isComparing` and the compare fields of
+  `KtxEditorState` are gone; comparison state lives in `KtxDiffEditorState`. The Single view
+  button closes the comparison tab and opens the left texture (`closeFile` +
+  `OpenFileDescriptor(project, left).navigate(true)`, deferred with `invokeLater`). A side that
+  fails to decode shows its error card on that side only and the panel stays alive; there is no
+  silent fallback to single view.
+- VCS diffs go through `KtxDiffTool`, registered in plugin.xml as
+  `<diff.DiffTool implementation="org.cprime.ktxviewer.editor.KtxDiffTool"/>` in the
+  `com.intellij.diff.DiffTool` extension point, so the tool class must stay `public`.
+  `com.intellij.diff.impl.DiffToolSubstitutor` is `@ApiStatus.Internal` and is forbidden
+  (`verifyPlugin` fails on internal API usages); use `SuppressiveDiffTool` instead.
+- `KtxDiffTool.getSuppressedTools()` returns `[BinaryDiffTool]` on purpose: the saved tool
+  order (`DiffSettingsHolder.DiffSettings.diffToolsOrder`) can put the built-in binary tool
+  above the EP tool, and the platform applies suppression after the order pass
+  (`DiffUtil.filterSuppressedTools` matches concrete tool classes), so the KTX tool still
+  wins for KTX pairs in any order. Non-KTX requests are unaffected. Do not drop the
+  interface.
+- Version bytes come from `FileContent.getFile()`: the platform itself materializes Git
+  objects and index blobs into binary `VirtualFile`s wrapped as `FileContent`. Do not try to
+  read `DocumentContent`: Local History revisions arrive as decoded text documents whose
+  original bytes are not publicly reachable, so they legitimately fall back to the native
+  diff. `KtxDiffTool.canShow` must stay metadata-only (file type/extension, validity, not a
+  directory) — no bytes, no disk reads; the side panels decode lazily.
+- Diff viewer lifecycle: the platform calls `DiffViewer.dispose()` from
+  `DiffRequestProcessor.DefaultState.destroy()` when the diff tab closes;
+  `KtxDiffViewer.dispose()` is idempotent, detaches the panel's status callback and disposes
+  the embedded `KtxDiffPanel`. `KtxDiffPanel` has two consumers — `KtxDiffFileEditor`
+  (`showBackButton = true`: Single view button and `onStateChanged` caching) and
+  `KtxDiffViewer` (`showBackButton = false`: no Single view button, viewer-owned status line)
+  — so changing its contract means updating both consumers, `KtxCompareTest` and
+  `KtxDiffToolTest`.
 - Git normalizes line endings via `.gitattributes`; the working tree may show CRLF. Do not
   reformat files just to change line endings.

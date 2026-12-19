@@ -6,9 +6,10 @@
 
 Plugin for IntelliJ IDEA **2025.2+ (build 252)**: opens Khronos texture containers —
 **KTX1** (`.ktx`) and **KTX2** (`.ktx2`) — decodes the compressed payload and shows it
-as an image, with mip/layer/face navigation, channel isolation, pixel readout, metadata
-and PNG export. ASTC, Basis Universal UASTC, ETC1/ETC2 and uncompressed formats are
-decoded by pure Kotlin/Java code: no native libraries, no separate tool installation.
+as an image, with mip/layer/face navigation, channel isolation, pixel readout, metadata,
+PNG export and side-by-side comparison of two textures with UV-synced pan and zoom.
+ASTC, Basis Universal UASTC, ETC1/ETC2 and uncompressed formats are decoded by pure
+Kotlin/Java code: no native libraries, no separate tool installation.
 
 The plugin only reads textures and never modifies them.
 
@@ -72,10 +73,55 @@ Basis Universal encoder default to Zstandard, so this covers real UASTC textures
 - export the decoded level to PNG;
 - decoded levels are cached (256 MiB LRU), decoding runs in the background with a
   progress bar;
-- `Reload` re-reads the file after the asset is re-exported.
+- `Reload` re-reads the file after the asset is re-exported;
+- **Compare** two textures: select exactly two `.ktx`/`.ktx2` files in the Project view and
+  press **Ctrl+D** (the platform's Compare File Paths action). The first selected file becomes
+  the left side, the second the right one; the comparison opens in its own tab titled
+  `left ↔ right`. Any other selection keeps the platform's native Compare File Paths
+  behaviour;
+- in the comparison tab each side has its own mip/layer/face/slice/channel selection, zoom
+  controls and background decoding; a side that cannot be decoded shows its error card on
+  that side only;
+- **Sync views** (toggle) is on by default for a new comparison and keeps pan and zoom of both
+  sides aligned by normalized UV coordinates, so it also works for textures of different
+  sizes; toggling it turns synchronization off and on;
+- **Single view** closes the comparison tab and opens the left texture in the single-view
+  editor;
+- comparison tabs are ephemeral: they do not survive an IDE restart, and every Ctrl+D opens a
+  new tab. The comparison state — both sides' mip/layer/face/slice/channel selection, zoom
+  and the Sync views toggle — is carried over when the tab is split or moved to another tab
+  group (through the editor state);
+- texture versions in **VCS diffs** (Git Log, Local Changes) open in the same side-by-side view
+  with Sync views on by default; see
+  [Comparing textures in VCS diffs](#comparing-textures-in-vcs-diffs).
 
 Decoding is done in strips on a small pool of daemon threads, so a 2048×2048 ASTC
 texture opens in well under a second on a normal machine.
+
+### Comparing textures in VCS diffs
+
+The plugin registers a platform diff tool for KTX pairs, so a diff of two texture versions opens
+the same side-by-side view as the Ctrl+D comparison tab instead of the built-in binary diff:
+
+- **Git Log**: select two commits that contain the same `.ktx`/`.ktx2` file and choose
+  **Show Diff** (or compare a commit with the working copy);
+- **Local Changes** (Commit tool window): open the diff of a modified `.ktx`/`.ktx2` file.
+
+Each side keeps its own mip/layer/face/slice/channel selection, zoom controls and background
+decoding; a side that cannot be decoded shows its error card on that side only. The
+**Single view** button is not shown here: the diff window owns the tab, so closing the diff
+tab is the way back. The platform's diff toolbar (titles, navigation and diff options) stays
+native; the tool chooser no longer offers the binary view for KTX pairs, because the KTX tool
+suppresses the binary tool.
+
+Limitations — these stay on the native diff:
+
+- **Local History** revisions: the platform stores them as already decoded text documents,
+  with no public access to the original bytes;
+- added or deleted files (one side is empty) and **3-way merge** conflicts;
+- pairs where either side is not a KTX texture.
+
+Non-KTX diffs are unaffected: the built-in binary diff stays available for them.
 
 ## Limitations
 
@@ -87,7 +133,7 @@ texture opens in well under a second on a normal machine.
 - **BC1-BC7, PVRTC** are recognised and described in the metadata panel, but not decoded.
 - Cubemaps are shown face by face (no cross layout), 3D textures slice by slice
   (no volume rendering).
-- Read-only; no texture diff; no encoding.
+- Read-only; no encoding.
 
 ## Build and installation
 
@@ -160,7 +206,13 @@ decode/  TextureDecoder dispatch, parallel strip decoding
 ui/      ImageCanvas    zoom/pan, checkerboard, pixel hover, offscreen renderable
          ChannelRender  RGB/R/G/B/A views
          KtxInfoPanel   metadata panel
+         KtxToggleButton  flat toggle with an explicitly painted checked state
 editor/  KtxFileEditorProvider / KtxFileEditor / KtxEditorPanel / KtxEditorState
+         KtxDiffFileEditorProvider / KtxDiffFileEditor / KtxDiffPanel / KtxDiffSidePanel
+         KtxDiffVirtualFile / KtxDiffFileType / KtxDiffEditorState
+         KtxCompareFilesAction / KtxCompareActionInstaller
+         KtxDiffTool / KtxDiffViewer
+                          platform diff tool for KTX pairs in VCS diffs
 KtxViewerBundle (messages + _ru bundle)
 ```
 

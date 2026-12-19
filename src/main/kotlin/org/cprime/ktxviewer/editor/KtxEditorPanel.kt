@@ -19,10 +19,8 @@ import com.intellij.util.ui.JBUI
 import org.cprime.ktxviewer.KtxViewerBundle
 import org.cprime.ktxviewer.decode.DecodedImage
 import org.cprime.ktxviewer.decode.TextureDecoder
-import org.cprime.ktxviewer.parse.KtxFormatException
 import org.cprime.ktxviewer.parse.KtxReader
 import org.cprime.ktxviewer.parse.KtxTexture
-import org.cprime.ktxviewer.parse.UnsupportedTextureException
 import org.cprime.ktxviewer.ui.ChannelRender
 import org.cprime.ktxviewer.ui.ChannelView
 import org.cprime.ktxviewer.ui.ImageCanvas
@@ -50,6 +48,7 @@ import kotlin.math.roundToInt
 /**
  * The main view: a toolbar with mip/layer/face/slice and channel selection, the image canvas and
  * the metadata panel. Decoding runs on a background thread and decoded levels are cached.
+ * Comparison of two textures lives in its own tab ([KtxDiffPanel]).
  */
 class KtxEditorPanel(
     private val project: Project,
@@ -81,8 +80,8 @@ class KtxEditorPanel(
     private var current: DecodedImage? = null
     private var currentScale: Double? = null
 
-    private val cache = object : LinkedHashMap<Long, DecodedImage>(4, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, DecodedImage>): Boolean {
+    private val cache = object : LinkedHashMap<DecodeKey, DecodedImage>(4, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<DecodeKey, DecodedImage>): Boolean {
             var total = 0L
             for (value in values) total += value.pixels.size * 4L
             return total > CACHE_BUDGET
@@ -299,12 +298,12 @@ class KtxEditorPanel(
             updatingUi = false
             currentScale = state.scale
         }
-        cache[key(level, layer(), face(), slice())] = image
+        cache[DecodeKey(level, layer(), face(), slice())] = image
         current = image
+        pendingState = null
         showCurrent()
         showCard(CARD_IMAGE)
         updateStatusForImage(image)
-        pendingState = null
     }
 
     private fun populateCombos(texture: KtxTexture) {
@@ -355,7 +354,7 @@ class KtxEditorPanel(
         val layer = layer()
         val face = face()
         val slice = slice()
-        val cached = cache[key(level, layer, face, slice)]
+        val cached = cache[DecodeKey(level, layer, face, slice)]
         if (cached != null) {
             val sameSize = current?.width == cached.width && current?.height == cached.height
             current = cached
@@ -383,7 +382,7 @@ class KtxEditorPanel(
                 val decoded = image
                 val error = failure
                 if (decoded != null) {
-                    cache[key(level, layer, face, slice)] = decoded
+                    cache[DecodeKey(level, layer, face, slice)] = decoded
                     current = decoded
                     showCurrent()
                     updateStatusForImage(decoded)
@@ -469,17 +468,6 @@ class KtxEditorPanel(
         statusLabel.text = ""
     }
 
-    private fun describeError(throwable: Throwable): Pair<String, String> = when (throwable) {
-        is UnsupportedTextureException -> KtxViewerBundle.message("error.generic") to
-            throwable.message.orEmpty()
-
-        is KtxFormatException -> KtxViewerBundle.message("error.notKtx") to
-            throwable.message.orEmpty()
-
-        else -> KtxViewerBundle.message("error.generic") to
-            (throwable.message ?: throwable.javaClass.simpleName)
-    }
-
     private fun openInSystem() {
         try {
             java.awt.Desktop.getDesktop().open(File(file.path))
@@ -509,6 +497,10 @@ class KtxEditorPanel(
             pendingState = state
             return
         }
+        applySingleState(state)
+    }
+
+    private fun applySingleState(state: KtxEditorState) {
         updatingUi = true
         val levelCount = texture?.info?.levelCount ?: 1
         mipCombo.selectedIndex = state.level.coerceIn(0, levelCount - 1)
@@ -525,9 +517,6 @@ class KtxEditorPanel(
     private fun layer(): Int = layerCombo.selectedItem as? Int ?: 0
     private fun face(): Int = faceCombo.selectedItem as? Int ?: 0
     private fun slice(): Int = sliceCombo.selectedItem as? Int ?: 0
-
-    private fun key(level: Int, layer: Int, face: Int, slice: Int): Long =
-        (level.toLong() shl 30) or (layer.toLong() shl 20) or (face.toLong() shl 10) or slice.toLong()
 
     private fun selectValue(combo: JComboBox<*>, value: Any) {
         for (i in 0 until combo.itemCount) {

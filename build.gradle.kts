@@ -12,7 +12,7 @@ plugins {
 }
 
 group = "org.cprime"
-version = "0.1.2"
+version = "0.2.0"
 
 /**
  * IDE used to compile against. The release artifact is built against the oldest supported
@@ -104,6 +104,9 @@ intellijPlatform {
               normal and roughness maps, pixel values under the cursor</li>
               <li>Metadata panel: format, block size, dimensions, mip levels, key/value data</li>
               <li>Export the current view to PNG</li>
+              <li>Side-by-side comparison of two textures with UV-synced pan and zoom (Ctrl+D in the
+              Project view), and the same view for KTX versions in VCS diffs (Git Log, Commit tool
+              window)</li>
             </ul>
             <p>Requires IntelliJ IDEA 2025.2 or newer. The plugin only reads textures and never
             modifies them. Source code and issue tracker:
@@ -113,6 +116,11 @@ intellijPlatform {
 
         changeNotes = """
             <ul>
+              <li>0.2.0: side-by-side texture comparison. Select exactly two <code>.ktx</code>/<code>.ktx2</code>
+              files in the Project view and press Ctrl+D to open a comparison tab with independent
+              mip/layer/face/slice/channel controls on both sides; <em>Sync views</em> keeps the two
+              views aligned by UV coordinates. KTX file versions in Git Log and Local Changes diffs
+              open in the same side-by-side view instead of the binary diff.</li>
               <li>0.1.2: fixed a race in Zstandard decompression. The diff view decodes the two sides
               of a comparison in parallel, and the shared decompressor made one of them fail with
               "Invalid ZSTD payload: Bit stream is not fully consumed".</li>

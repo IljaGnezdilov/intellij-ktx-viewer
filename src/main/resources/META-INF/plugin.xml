@@ -27,5 +27,24 @@
         <fileEditorProvider id="ktx-viewer"
                             fileType="KTX Texture"
                             implementation="org.cprime.ktxviewer.editor.KtxFileEditorProvider"/>
+        <!--
+            The comparison tab is backed by a synthetic light virtual file, so the provider is
+            registered without a fileType and accepts only that file type.
+        -->
+        <fileEditorProvider id="ktx-diff-viewer"
+                            implementation="org.cprime.ktxviewer.editor.KtxDiffFileEditorProvider"/>
+        <!--
+            Wraps the platform "Compare File Paths" action (CompareTwoFiles, Ctrl+D) through the
+            public ActionManager.replaceAction, so exactly two KTX textures selected in the
+            Project view open in the comparison tab while every other selection keeps the native
+            behaviour.
+        -->
+        <postStartupActivity implementation="org.cprime.ktxviewer.editor.KtxCompareActionInstaller"/>
+        <!--
+            Renders .ktx/.ktx2 diffs from VCS (Git Log, Local Changes) with the same
+            side-by-side KtxDiffPanel as the Ctrl+D comparison tab, and hides the
+            built-in BinaryDiffTool for those requests (SuppressiveDiffTool).
+        -->
+        <diff.DiffTool implementation="org.cprime.ktxviewer.editor.KtxDiffTool"/>
     </extensions>
 </idea-plugin>

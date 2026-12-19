@@ -5,6 +5,7 @@ build/
 out/
 .kotlin/
 .intellijPlatform/
+artifacts/
 local.properties
 docs/marketplace/
 tools/*.exe
