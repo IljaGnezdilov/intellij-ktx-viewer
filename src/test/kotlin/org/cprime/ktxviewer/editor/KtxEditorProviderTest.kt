@@ -95,7 +95,7 @@ class KtxEditorProviderTest : BasePlatformTestCase() {
         assertEquals(KtxFileType.INSTANCE, FileTypeManager.getInstance().getFileTypeByFile(ktx))
         assertEquals(KtxFileType.INSTANCE, FileTypeManager.getInstance().getFileTypeByFile(ktx2))
         assertTrue("textures must stay out of indexing", KtxFileType.INSTANCE.isBinary)
-        assertTrue("textures must stay read-only", KtxFileType.INSTANCE.isReadOnly)
+        assertFalse("the IDE must allow file type associations", KtxFileType.INSTANCE.isReadOnly)
         val icon = KtxFileType.INSTANCE.icon
         assertEquals(16, icon.iconWidth)
         assertEquals(16, icon.iconHeight)
