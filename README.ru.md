@@ -60,8 +60,9 @@ Universal, по умолчанию используют Zstandard — то ес�
 
 **Просмотр**
 
-- масштаб колесом мыши (вокруг курсора), кнопки `+`/`−`, **Вписать** (`0`) и **1:1** (`1`),
-  перетаскивание для панорамы;
+- масштаб колесом мыши (вокруг курсора), кнопки **Увеличить**/**Уменьшить**, **Вписать**
+  (`0`) и **1:1** (`1`), перетаскивание для панорамы; кнопки тулбара иконочные, подпись — в
+  тултипе;
 - шахматка под прозрачными текселями;
 - каналы: RGB или один канал в градациях серого (`R`, `G`, `B`, `A`) — для normal/roughness
   и масочных карт;
@@ -206,7 +207,10 @@ decode/  TextureDecoder диспетчеризация, параллельное
 ui/      ImageCanvas    zoom/pan, шахматка, пиксель под курсором, offscreen-рендер
          ChannelRender  представления RGB/R/G/B/A
          KtxInfoPanel   панель метаданных
-         KtxToggleButton  плоский переключатель с явно рисуемым checked-состоянием
+         KtxToolbarButton  плоская кнопка с собственным hover/pressed-фоном, square-режим иконок
+         KtxToggleButton   плоский квадратный иконочный переключатель с явно рисуемым checked-состоянием
+         KtxToolbarLayout  раскладка тулбара: левая группа, действия справа, перенос при нехватке ширины
+         KtxToolbar     фабрика тулбара: иконочная кнопка, кнопка с текстом, иконочный переключатель
 editor/  KtxFileEditorProvider / KtxFileEditor / KtxEditorPanel / KtxEditorState
          KtxDiffFileEditorProvider / KtxDiffFileEditor / KtxDiffPanel / KtxDiffSidePanel
          KtxDiffVirtualFile / KtxDiffFileType / KtxDiffEditorState

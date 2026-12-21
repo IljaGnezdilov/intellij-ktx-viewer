@@ -1,5 +1,6 @@
 package org.cprime.ktxviewer.editor
 
+import com.intellij.icons.AllIcons
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.VirtualFile
@@ -8,14 +9,12 @@ import com.intellij.util.ui.JBUI
 import org.cprime.ktxviewer.KtxViewerBundle
 import org.cprime.ktxviewer.decode.DecodedImage
 import org.cprime.ktxviewer.ui.ImageCanvas
-import org.cprime.ktxviewer.ui.KtxToggleButton
+import org.cprime.ktxviewer.ui.KtxToolbar
+import org.cprime.ktxviewer.ui.KtxToolbarLayout
 import org.cprime.ktxviewer.ui.UvViewSync
 import java.awt.BorderLayout
-import java.awt.FlowLayout
-import java.awt.Insets
 import java.awt.event.ComponentAdapter
 import java.awt.event.ComponentEvent
-import javax.swing.JButton
 import javax.swing.JComponent
 import javax.swing.JPanel
 import javax.swing.SwingUtilities
@@ -54,7 +53,11 @@ internal class KtxDiffPanel(
     private val rightSide = KtxDiffSidePanel(project, rightFile, state.right)
     private val splitter = JBSplitter(false, 0.5f)
     private val sync = UvViewSync(leftSide.canvas, rightSide.canvas)
-    private val syncToggle = KtxToggleButton(KtxViewerBundle.message("compare.sync"))
+    private val syncToggle = KtxToolbar.toggle(
+        AllIcons.Diff.ArrowLeftRight,
+        KtxViewerBundle.message("compare.sync.tooltip"),
+        KtxViewerBundle.message("compare.sync"),
+    ) { enabled -> if (!updatingSyncUi) setSyncEnabled(enabled) }
     private val sideALabel = KtxViewerBundle.message("compare.sideA")
     private val sideBLabel = KtxViewerBundle.message("compare.sideB")
 
@@ -116,21 +119,18 @@ internal class KtxDiffPanel(
     // ------------------------------------------------------------------ UI construction
 
     private fun createToolbar(showBackButton: Boolean): JComponent {
-        val panel = JPanel(FlowLayout(FlowLayout.LEFT, 6, 0))
+        // leftCount = 2 also covers showBackButton = false: the right group is just empty then.
+        val panel = JPanel(KtxToolbarLayout(leftCount = 2))
         panel.border = JBUI.Borders.empty(4, 6)
-
-        syncToggle.toolTipText = KtxViewerBundle.message("compare.sync.tooltip")
-        syncToggle.isFocusable = false
-        syncToggle.margin = Insets(2, 8, 2, 8)
-        syncToggle.addActionListener { if (!updatingSyncUi) setSyncEnabled(syncToggle.isSelected) }
         panel.add(syncToggle)
 
         if (showBackButton) {
-            val back = JButton(KtxViewerBundle.message("compare.back"))
-            back.isFocusable = false
-            back.margin = Insets(2, 8, 2, 8)
-            back.addActionListener { onExit?.invoke() }
-            panel.add(back)
+            panel.add(
+                KtxToolbar.iconButton(
+                    AllIcons.Actions.Back,
+                    KtxViewerBundle.message("compare.back"),
+                ) { onExit?.invoke() },
+            )
         }
 
         return panel

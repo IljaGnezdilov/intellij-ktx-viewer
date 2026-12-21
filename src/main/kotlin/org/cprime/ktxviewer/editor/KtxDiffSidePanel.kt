@@ -1,5 +1,6 @@
 package org.cprime.ktxviewer.editor
 
+import com.intellij.icons.AllIcons
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.Logger
@@ -19,15 +20,14 @@ import org.cprime.ktxviewer.parse.KtxTexture
 import org.cprime.ktxviewer.ui.ChannelRender
 import org.cprime.ktxviewer.ui.ChannelView
 import org.cprime.ktxviewer.ui.ImageCanvas
+import org.cprime.ktxviewer.ui.KtxToolbar
+import org.cprime.ktxviewer.ui.KtxToolbarLayout
 import java.awt.BorderLayout
 import java.awt.CardLayout
 import java.awt.Component
 import java.awt.Dimension
-import java.awt.FlowLayout
 import java.awt.Font
-import java.awt.Insets
 import javax.swing.DefaultListCellRenderer
-import javax.swing.JButton
 import javax.swing.JComboBox
 import javax.swing.JComponent
 import javax.swing.JList
@@ -258,15 +258,15 @@ internal class KtxDiffSidePanel(
     // ------------------------------------------------------------------ UI construction
 
     private fun createToolbar(): JComponent {
-        val panel = JPanel(BorderLayout(0, 4))
+        // leftCount = 10 is the number of left slots, including the hidden layer/face/slice pairs.
+        val panel = JPanel(KtxToolbarLayout(leftCount = 10))
         panel.border = JBUI.Borders.empty(4, 6)
 
-        val selectionRow = JPanel(FlowLayout(FlowLayout.LEFT, 6, 0))
-        selectionRow.add(JBLabel(KtxViewerBundle.message("toolbar.mip")))
+        panel.add(JBLabel(KtxViewerBundle.message("toolbar.mip")))
         mipCombo.isFocusable = false
         mipCombo.preferredSize = Dimension(JBUI.scale(160), mipCombo.preferredSize.height)
         mipCombo.addActionListener { onLevelSelected() }
-        selectionRow.add(mipCombo)
+        panel.add(mipCombo)
 
         layerCombo.isFocusable = false
         layerCombo.addActionListener { if (!updatingUi) { requestDecode(); onStateChanged?.invoke() } }
@@ -276,10 +276,10 @@ internal class KtxDiffSidePanel(
         sliceCombo.addActionListener { if (!updatingUi) { requestDecode(); onStateChanged?.invoke() } }
         for (part in listOf(layerLabel, layerCombo, faceLabel, faceCombo, sliceLabel, sliceCombo)) {
             part.isVisible = false
-            selectionRow.add(part)
+            panel.add(part)
         }
 
-        selectionRow.add(JBLabel(KtxViewerBundle.message("toolbar.channel")))
+        panel.add(JBLabel(KtxViewerBundle.message("toolbar.channel")))
         channelCombo.isFocusable = false
         for (view in ChannelView.entries) channelCombo.addItem(view)
         channelCombo.renderer = object : DefaultListCellRenderer() {
@@ -301,28 +301,33 @@ internal class KtxDiffSidePanel(
                 onStateChanged?.invoke()
             }
         }
-        selectionRow.add(channelCombo)
+        panel.add(channelCombo)
 
-        val zoomRow = JPanel(FlowLayout(FlowLayout.LEFT, 6, 0))
-        zoomRow.add(createButton("\u2212") { canvas.zoomOut() })
+        panel.add(
+            KtxToolbar.iconButton(AllIcons.General.ZoomOut, KtxViewerBundle.message("toolbar.zoomOut")) {
+                canvas.zoomOut()
+            },
+        )
         zoomLabel.horizontalAlignment = SwingConstants.CENTER
         zoomLabel.preferredSize = Dimension(JBUI.scale(56), zoomLabel.preferredSize.height)
-        zoomRow.add(zoomLabel)
-        zoomRow.add(createButton("+") { canvas.zoomIn() })
-        zoomRow.add(createButton(KtxViewerBundle.message("toolbar.fit")) { canvas.fit() })
-        zoomRow.add(createButton(KtxViewerBundle.message("toolbar.actual")) { canvas.actualSize() })
+        panel.add(zoomLabel)
+        panel.add(
+            KtxToolbar.iconButton(AllIcons.General.ZoomIn, KtxViewerBundle.message("toolbar.zoomIn")) {
+                canvas.zoomIn()
+            },
+        )
+        panel.add(
+            KtxToolbar.iconButton(AllIcons.General.FitContent, KtxViewerBundle.message("toolbar.fit")) {
+                canvas.fit()
+            },
+        )
+        panel.add(
+            KtxToolbar.iconButton(AllIcons.General.ActualZoom, KtxViewerBundle.message("toolbar.actual")) {
+                canvas.actualSize()
+            },
+        )
 
-        panel.add(selectionRow, BorderLayout.NORTH)
-        panel.add(zoomRow, BorderLayout.CENTER)
         return panel
-    }
-
-    private fun createButton(text: String, action: () -> Unit): JButton {
-        val button = JButton(text)
-        button.isFocusable = false
-        button.margin = Insets(2, 8, 2, 8)
-        button.addActionListener { action() }
-        return button
     }
 
     private fun createCards(): JComponent {
