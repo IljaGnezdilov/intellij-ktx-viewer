@@ -29,11 +29,10 @@ artifact serves IntelliJ IDEA 2025.2+ (`since-build=252`), i.e. 2025.2 through 2
   the pixel-exact comparison against the reference output.
 - No native libraries and no downloaded tools. Zstandard is decoded by the bundled pure Java
   `aircompressor`; do not replace it with a JNI/CLI dependency.
-- Do not register a **text/language** `FileType` for `.ktx`/`.ktx2`: the file type in `plugin.xml`
-  points at `KtxFileType`, which is binary and read-only on purpose, so textures are never indexed,
-  never opened as text and never treated as source. Keep `isBinary()`/`isReadOnly()` true; the
-  extension registration is also what stops the Project view's "Open" action from showing the
-  "Register New File Type Association" dialog (`FileTypeChooser`) before an editor is picked.
+- Keep `KtxFileType.isBinary()` true so the IDE treats textures as binary data. Keep
+  `isReadOnly()` false so users can assign and save custom filename patterns in File Types.
+  The viewer itself enforces read-only access to textures. Keep `.ktx` and `.ktx2` registered
+  in `plugin.xml` so both open without a file type prompt.
 
 ## Environment
 
@@ -345,10 +344,9 @@ Only when explicitly asked to release:
   share an instance between threads: the diff view decodes both sides in parallel and a shared
   instance fails with `MalformedInputException: Bit stream is not fully consumed`. Create one per
   level; `ZstdTextureTest` guards this with a concurrent decode test.
-- The `ktx-viewer` editor is registered for the `KTX Texture` file type and still checks the
-  extension in `accept()`, so another plugin that wins the extension association does not hide the
-  viewer. Never turn `KtxFileType` into a text type: that would index textures and offer the text
-  editor as the default.
+- Use `KtxFileType.matches` for the viewer, Ctrl+D and VCS diffs. It recognises custom file
+  associations and falls back to `.ktx`/`.ktx2` (case-insensitive) when another plugin owns
+  those extensions.
 - Each compare side owns its own `KtxTexture` and its own 128 MiB LRU cache; never share a
   texture or a decompressor between sides (`ZstdDecompressor` is stateful, see above).
 - `ImageCanvas.setUvView` is a silent apply: it notifies `onZoomChanged` and repaints, not
@@ -362,9 +360,9 @@ Only when explicitly asked to release:
 - `CompareTwoFiles` (Ctrl+D, "Compare File Paths") is replaced once per classloader by
   `KtxCompareFilesAction` through the public `ActionManager.replaceAction`, installed from
   `KtxCompareActionInstaller` (a `postStartupActivity`). It opens the comparison tab only for
-  exactly two distinct `.ktx`/`.ktx2` files selected in the Project view tree; the selection
-  anchor is the left side and the lead is the right side, falling back to `VIRTUAL_FILE_ARRAY`
-  order when the tree paths cannot be resolved. `update()` always delegates to the original,
+  exactly two distinct KTX files selected in the Project view tree, including files with custom
+  associations. The anchor is on the left and the lead on the right. If the tree paths cannot
+  be resolved, use `VIRTUAL_FILE_ARRAY` order. `update()` always delegates to the original,
   and every other context (0/1/3+ files, non-KTX, directories, another component) delegates
   to the original action unchanged — do not add a separate plugin action on Ctrl+D, that
   conflicts with the keymap and ignores user remaps.

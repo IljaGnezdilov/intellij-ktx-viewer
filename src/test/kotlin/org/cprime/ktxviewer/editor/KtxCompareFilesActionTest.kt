@@ -126,9 +126,17 @@ class KtxCompareFilesActionTest : BasePlatformTestCase() {
     // ---------------------------------------------------------------- pair branch
 
     fun testKtxPairOpensCompareTabInProjectView() {
+        assertOpensCompareTab(addTexture("anchor.ktx"), addTexture("lead.ktx2"))
+    }
+
+    fun testCustomAssociationOpensCompareTabInProjectView() {
+        withKtxExtension("myktx") {
+            assertOpensCompareTab(addTexture("left.myktx"), addTexture("right.myktx"))
+        }
+    }
+
+    private fun assertOpensCompareTab(left: VirtualFile, right: VirtualFile) {
         val original = RecordingAction()
-        val left = addTexture("anchor.ktx")
-        val right = addTexture("lead.ktx2")
         val testTree = treeOf(left, right)
         testTree.tree.select(testTree.pathOf(left), testTree.pathOf(right))
         val action = KtxCompareFilesAction(original) { testTree.tree }

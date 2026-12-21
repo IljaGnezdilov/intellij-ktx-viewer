@@ -2,15 +2,14 @@ package org.cprime.ktxviewer
 
 import com.intellij.openapi.fileTypes.FileType
 import com.intellij.openapi.util.IconLoader
+import com.intellij.openapi.vfs.VirtualFile
 import javax.swing.Icon
 
 /**
  * File type of Khronos texture containers.
  *
- * It is deliberately **binary and read-only**: the platform then keeps the files out of indexing
- * and out of the text editor, and it does not try to decode the payload as text. The extension has
- * to be registered at all, otherwise the Project view's "Open" action cannot pick an editor and
- * asks the user to associate the file with a type first.
+ * Binary classification keeps texture bytes out of the text editor. Users can associate
+ * custom filename patterns with this type in the IDE. The viewer itself remains read-only.
  *
  * Registration lives in `plugin.xml` (`<fileType … extensions="ktx;ktx2"/>`); the editor itself is
  * still provided by [org.cprime.ktxviewer.editor.KtxFileEditorProvider], so other texture plugins
@@ -29,11 +28,19 @@ class KtxFileType private constructor() : FileType {
     /** Textures are not text: no indexing, no charset detection, no text editor by default. */
     override fun isBinary(): Boolean = true
 
-    override fun isReadOnly(): Boolean = true
+    // FileType.isReadOnly controls the IDE's file type chooser and association settings.
+    override fun isReadOnly(): Boolean = false
 
     companion object {
         @JvmField
         val INSTANCE: KtxFileType = KtxFileType()
+
+        /** Honour user associations and keep the default extensions even if another plugin claims them. */
+        internal fun matches(file: VirtualFile): Boolean {
+            if (file.fileType === INSTANCE) return true
+            val extension = file.extension ?: return false
+            return extension.equals("ktx", ignoreCase = true) || extension.equals("ktx2", ignoreCase = true)
+        }
     }
 }
 

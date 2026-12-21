@@ -14,6 +14,7 @@ import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.psi.PsiFileSystemItem
+import org.cprime.ktxviewer.KtxFileType
 import javax.swing.JTree
 import javax.swing.SwingUtilities
 import javax.swing.tree.TreePath
@@ -104,11 +105,8 @@ internal class KtxCompareFilesAction(
             else -> null
         }
 
-    internal fun isKtxTextureFile(file: VirtualFile): Boolean {
-        if (!file.isValid || file.isDirectory) return false
-        val extension = file.extension ?: return false
-        return extension.equals("ktx", ignoreCase = true) || extension.equals("ktx2", ignoreCase = true)
-    }
+    internal fun isKtxTextureFile(file: VirtualFile): Boolean =
+        file.isValid && !file.isDirectory && KtxFileType.matches(file)
 
     /**
      * Opens a fresh comparison tab for the pair and returns its synthetic file. Duplicate tabs are

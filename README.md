@@ -13,9 +13,10 @@ Kotlin/Java code: no native libraries, no separate tool installation.
 
 The plugin only reads textures and never modifies them.
 
-`.ktx` and `.ktx2` are registered as a read-only **binary** file type: textures stay out of
-indexing and out of the text editor, and a double click in the Project view opens the viewer
-directly (no "register this file type" dialog).
+Double-click a `.ktx` or `.ktx2` file in the Project view to open the read-only viewer.
+For KTX files with other names, choose **Khronos KTX or KTX2 texture container** in
+**Register New File Type Association**. You can also add or remove filename patterns
+under **Settings → Editor → File Types**.
 
 ![KTX Viewer](docs/viewer.png)
 
@@ -76,9 +77,9 @@ Basis Universal encoder default to Zstandard, so this covers real UASTC textures
 - decoded levels are cached (256 MiB LRU), decoding runs in the background with a
   progress bar;
 - `Reload` re-reads the file after the asset is re-exported;
-- **Compare** two textures: select exactly two `.ktx`/`.ktx2` files in the Project view and
-  press **Ctrl+D** (the platform's Compare File Paths action). The first selected file becomes
-  the left side, the second the right one; the comparison opens in its own tab titled
+- To **compare** two textures, select two KTX files in the Project view and press **Ctrl+D**
+  (Compare File Paths). Custom filename associations also work here. The first file appears
+  on the left and the second on the right. The comparison opens in its own tab titled
   `left ↔ right`. Any other selection keeps the platform's native Compare File Paths
   behaviour;
 - in the comparison tab each side has its own mip/layer/face/slice/channel selection, zoom
