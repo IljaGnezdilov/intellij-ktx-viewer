@@ -12,7 +12,7 @@ plugins {
 }
 
 group = "org.cprime"
-version = "0.2.0"
+version = "1.0.0"
 
 /**
  * IDE used to compile against. The release artifact is built against the oldest supported
@@ -105,8 +105,8 @@ intellijPlatform {
               <li>Metadata panel: format, block size, dimensions, mip levels, key/value data</li>
               <li>Export the current view to PNG</li>
               <li>Side-by-side comparison of two textures with UV-synced pan and zoom (Ctrl+D in the
-              Project view), and the same view for KTX versions in VCS diffs (Git Log, Commit tool
-              window)</li>
+              Project view), the same view for KTX versions in VCS diffs (Git Log, Commit tool
+              window), and a subtract comparison mode with a threshold and match colour overlay</li>
             </ul>
             <p>Requires IntelliJ IDEA 2025.2 or newer. The plugin only reads textures and never
             modifies them. Source code and issue tracker:
@@ -116,6 +116,14 @@ intellijPlatform {
 
         changeNotes = """
             <ul>
+              <li>1.0.0: subtract comparison mode. Toggle <em>Subtract comparison</em> in the comparison
+              tab (and in the VCS diff tool) to compare two textures in one viewport, switching between
+              the left texture, the subtraction overlay in UV coordinates and the right texture;
+              matching pixels are covered with a configurable match colour with alpha, and the
+              threshold slider (0-10%) controls how much channel difference counts as a match. The
+              match colour popup has R/G/B/A sliders with a live preview. Toolbars are restyled to
+              compact flat IDEA icon buttons that wrap on narrow widths; the mode controls live in an
+              always-present top toolbar, and the subtract mode stays usable on every stage.</li>
               <li>0.2.0: side-by-side texture comparison. Select exactly two <code>.ktx</code>/<code>.ktx2</code>
               files in the Project view and press Ctrl+D to open a comparison tab with independent
               mip/layer/face/slice/channel controls on both sides; <em>Sync views</em> keeps the two
