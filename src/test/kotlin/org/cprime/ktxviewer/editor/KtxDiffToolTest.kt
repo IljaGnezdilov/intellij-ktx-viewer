@@ -55,8 +55,8 @@ import javax.swing.SwingUtilities
  * - `getName()` resolves the `diffTool.name` bundle key; `getSuppressedTools()` returns exactly
  *   [BinaryDiffTool]; [DiffUtil.filterSuppressedTools] drops the binary tool whenever the KTX
  *   tool is in the list (any order) and leaves a list without it untouched.
- * - `createComponent` embeds a [KtxDiffPanel] that syncs views by default, holds exactly one
- *   toolbar toggle and no back button, focuses the panel's preferred component, answers
+ * - `createComponent` embeds a [KtxDiffPanel] that syncs views by default, holds the sync and
+ *   subtract toggles and no back button, focuses the panel's preferred component, answers
  *   `init()` with toolbar components and feeds a SOUTH status label from the panel's hover text;
  *   both revision sides decode exactly like a local pair.
  * - `dispose` is safe before and after the decode and twice in a row; `panelOrNull()` is null
@@ -329,9 +329,17 @@ class KtxDiffToolTest : BasePlatformTestCase() {
             ?: error("the diff panel must start with a toolbar container")
         val toggles = toolbar.components.filterIsInstance<KtxToggleButton>()
         val buttons = toolbar.components.filterIsInstance<JButton>()
-        assertEquals("the diff toolbar must hold exactly one toggle", 1, toggles.size)
-        assertEquals("the Single view button must be hidden in the diff context", 0, buttons.size)
-        val toggle = toggles.single()
+        assertEquals("the diff toolbar must hold the sync and subtract toggles", 2, toggles.size)
+        assertEquals("the diff toolbar must hold only the match colour swatch", 1, buttons.size)
+        assertTrue(
+            "the Single view button must be hidden in the diff context",
+            buttons.none { it.icon === AllIcons.Actions.Back },
+        )
+        assertFalse(
+            "the swatch must start hidden in NORMAL mode",
+            buttons.single().isVisible,
+        )
+        val toggle = toggles.single { it.icon === AllIcons.Diff.ArrowLeftRight }
         assertSame(
             "the toggle must show the sync icon",
             AllIcons.Diff.ArrowLeftRight,

@@ -80,6 +80,13 @@ internal class KtxDiffSidePanel(
      */
     var onImageShown: (() -> Unit)? = null
 
+    /**
+     * Invoked when the error card replaces the displayed image, including a per-level decode
+     * failure after an earlier successful load. The subtraction overlay listens here to drop
+     * itself while a side is in error.
+     */
+    var onErrorShown: (() -> Unit)? = null
+
     private val cards = JPanel(CardLayout())
     private val mipCombo = JComboBox<LevelItem>()
     private val layerCombo = JComboBox<Int>()
@@ -98,6 +105,7 @@ internal class KtxDiffSidePanel(
     private var updatingUi = false
     private var disposed = false
     private var loadedOnce = false
+    private var errorShown = false
     private var lastRequestedKey: DecodeKey? = null
     private var current: DecodedImage? = null
     private var firstReady = false
@@ -105,6 +113,9 @@ internal class KtxDiffSidePanel(
     private var failureCallback: ((Throwable) -> Unit)? = null
     private var pendingScale: Double? = null
     private var pendingFit = false
+    private var overridePixels: IntArray? = null
+    private var overrideWidth = 0
+    private var overrideHeight = 0
 
     private val cache = object : LinkedHashMap<DecodeKey, DecodedImage>(4, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<DecodeKey, DecodedImage>): Boolean {
@@ -178,6 +189,7 @@ internal class KtxDiffSidePanel(
 
         cache[DecodeKey(selection.level, selection.layer, selection.face, selection.slice)] = image
         current = image
+        errorShown = false
         showCurrent(initial.scale.takeIf { it > 0.0 })
         showCard(CARD_IMAGE)
         loadedOnce = true
@@ -227,6 +239,29 @@ internal class KtxDiffSidePanel(
 
     /** The decoded image currently shown, `null` while loading or on error. */
     fun currentImageOrNull(): DecodedImage? = current
+
+    /**
+     * False while the error card is shown: [current] may still hold an older decoded image that
+     * must not feed the subtraction overlay.
+     */
+    fun overlayEligible(): Boolean = !errorShown
+
+    /** Shows [pixels] ([width]×[height], ARGB) on the canvas instead of this side's decoded image. */
+    fun setDisplayOverride(pixels: IntArray, width: Int, height: Int) {
+        overridePixels = pixels
+        overrideWidth = width
+        overrideHeight = height
+        showCurrent(null, keepZoom = true)
+    }
+
+    /** Removes the display override; the canvas shows this side's own image again (if any). */
+    fun clearDisplayOverride() {
+        if (overridePixels == null) return
+        overridePixels = null
+        overrideWidth = 0
+        overrideHeight = 0
+        showCurrent(null, keepZoom = true)
+    }
 
     /** The current selection of this side; the scale is taken from the canvas. */
     fun captureSide(): SideSelection = SideSelection(
@@ -427,7 +462,9 @@ internal class KtxDiffSidePanel(
         if (cached != null) {
             val sameSize = current?.width == cached.width && current?.height == cached.height
             current = cached
+            errorShown = false
             showCurrent(null, keepZoom = sameSize)
+            showCard(CARD_IMAGE)
             return
         }
         object : Task.Backgroundable(project, KtxViewerBundle.message("task.level", level), true) {
@@ -454,6 +491,7 @@ internal class KtxDiffSidePanel(
                     cache[requestedKey] = decoded
                     if (lastRequestedKey != requestedKey) return
                     current = decoded
+                    errorShown = false
                     showCurrent()
                     showCard(CARD_IMAGE)
                 } else if (error != null) {
@@ -464,24 +502,30 @@ internal class KtxDiffSidePanel(
     }
 
     /**
-     * Renders [current] with the selected channel. With [keepZoom] and an image already on the
-     * canvas of the same size the current view is kept; otherwise the image is shown with
-     * [scale], `null` fitting it into the viewport.
+     * Renders the displayed image (the display override when set, otherwise [current]) with the
+     * selected channel. The size used for the keep-zoom comparison is the displayed image's.
+     * With [keepZoom] and an image already on the canvas of the same size the current view is
+     * kept; otherwise the image is shown with [scale], `null` fitting it into the viewport.
      */
     private fun showCurrent(scale: Double? = null, keepZoom: Boolean = false) {
-        val image = current ?: return
+        val override = overridePixels
+        val image = current
+        if (override == null && image == null) return
+        val pixels = override ?: image!!.pixels
+        val width = if (override != null) overrideWidth else image!!.width
+        val height = if (override != null) overrideHeight else image!!.height
         val view = channelCombo.selectedItem as? ChannelView ?: ChannelView.RGB
-        val buffered = ChannelRender.render(image.pixels, image.width, image.height, view)
+        val buffered = ChannelRender.render(pixels, width, height, view)
         val effectiveScale = scale ?: pendingScale
         val fitRequested = pendingFit
         pendingScale = null
         pendingFit = false
         if (keepZoom && !fitRequested && effectiveScale == null &&
-            canvas.imageWidth == image.width && canvas.imageHeight == image.height
+            canvas.imageWidth == width && canvas.imageHeight == height
         ) {
-            canvas.replaceImage(buffered, image.pixels)
+            canvas.replaceImage(buffered, pixels)
         } else {
-            canvas.showImage(buffered, image.pixels, effectiveScale)
+            canvas.showImage(buffered, pixels, effectiveScale)
         }
         onStateChanged?.invoke()
         onImageShown?.invoke()
@@ -490,6 +534,7 @@ internal class KtxDiffSidePanel(
     private fun showError(throwable: Throwable) {
         pendingScale = null
         pendingFit = false
+        errorShown = true
         val (title, text) = describeError(throwable)
         errorTitle.text = title
         errorText.text = text
@@ -498,6 +543,7 @@ internal class KtxDiffSidePanel(
         // After the first successful load a failure is a per-level decode error (the user moved
         // to another mip/face/slice); it gets the side's error card only.
         if (!loadedOnce) failureCallback?.invoke(throwable)
+        onErrorShown?.invoke()
     }
 
     // ------------------------------------------------------------------ state
@@ -520,6 +566,7 @@ internal class KtxDiffSidePanel(
         disposed = true
         onStateChanged = null
         onImageShown = null
+        onErrorShown = null
         // canvas.onViewChanged/onPixelHovered are owned by KtxDiffPanel and must stay untouched.
         canvas.onZoomChanged = null
         readyCallback = null

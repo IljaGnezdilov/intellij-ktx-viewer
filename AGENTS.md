@@ -85,17 +85,20 @@ decode/  TextureDecoder  dispatch + parallel strip decoding (one decoder instanc
          AstcCommon      BISE tables, partition patterns, interpolation
          AstcSequenceTables  generated trits/quints tables
          UncompressedDecoder, DecodedImage
-ui/      ImageCanvas     zoom/pan/checkerboard/pixel hover/offscreen renderable
+ui/      ImageCanvas     zoom/pan/checkerboard/pixel hover/offscreen renderable;
+                         silent fit (`fitSilently`) for state changes
          ChannelRender    RGB/R/G/B/A views
          KtxInfoPanel     metadata panel
          KtxToolbarButton flat button (port of XlsToolbarButton): self-painted hover/pressed
                           tints, square icon mode, disabled-icon sync
          KtxToggleButton  flat square icon toggle (port of XlsToggleButton; compare "Sync
                           views"): normal/selected icon slots, self-painted pressed state
+         KtxColorSwatchButton flat square icon-only colour swatch button: rebuilds its icon
+                          over a transparency checkerboard when the colour changes
          KtxToolbarLayout toolbar LayoutManager (port of XlsHeaderLayout): left group plus
                           actions pinned right, actions wrap below when the width is tight
-         KtxToolbar       toolbar factory: iconButton / labeledButton / toggle (icon, tooltip,
-                          accessible name, margin, listener)
+         KtxToolbar       toolbar factory: iconButton / labeledButton / toggle / slider /
+                          colorSwatch (icon, tooltip, accessible name, margin, listener)
          UvViewSync       UvView/UvViewMath (UV <-> transform); UvViewSync (two-canvas sync,
                           re-entrancy guard)
 editor/  KtxFileEditorProvider / KtxFileEditor / KtxEditorPanel / KtxEditorState
@@ -108,9 +111,22 @@ editor/  KtxFileEditorProvider / KtxFileEditor / KtxEditorPanel / KtxEditorState
          KtxDiffVirtualFile / KtxDiffFileType
                           synthetic LightVirtualFile + VirtualFileWithoutContent and the
                           unregistered binary/read-only "KTX Comparison" type
+         KtxOverlay       DiffViewMode (NORMAL/SUBTRACT), SubtractStage (BEFORE/COMPARE/
+                          AFTER), OverlayMath (threshold, max-channel delta, SrcOver,
+                          nearest-neighbour), OverlaySource (per-texel delta mask + render)
          KtxDiffPanel     comparison tab content: two sides in a JBSplitter, Sync views
-                          toggle, UvViewSync wiring, captureState/restoreState
-         KtxDiffSidePanel one side: own combos/canvas/decode/LRU 128 MiB, own error card
+                          toggle, UvViewSync wiring, captureState/restoreState; two modes
+                          NORMAL/SUBTRACT; SUBTRACT hides one side of the JBSplitter via
+                          isVisible and shows one viewport with stage slider, threshold slider
+                          and match colour swatch; view continuity: silent fit on NORMAL <->
+                          SUBTRACT (fitOnModeChange: immediate fit + one-shot resize correction,
+                          cancelModeFitListener), one-shot sync on stage transitions
+                          (applyViewAfterLayout); toolbar leftCount = 5:
+                          syncToggle, subtractToggle, stageSlider, thresholdSlider,
+                          thresholdValueLabel | swatchButton, back
+         KtxDiffSidePanel one side: own combos/canvas/decode/LRU 128 MiB, own error card;
+                          setDisplayOverride/clearDisplayOverride swap the canvas pixels
+                          without touching current, cache or combos
          KtxCompareFilesAction / KtxCompareActionInstaller
                           replaces CompareTwoFiles (Ctrl+D) via ActionManager.replaceAction
                           and opens a comparison tab for exactly two KTX files in the
@@ -191,15 +207,28 @@ it), and leave `plugin.xml` alone.
   panel without the back button keeping sync and hiding Single view, offscreen render to
   `build/reports/render/compare.png`), `KtxCompareFilesActionTest` (two-KTX interception,
   anchor/lead order, delegation to the original action), `KtxDiffEditorStateTest` (editor
-  state transfer/cache, canBeMergedWith, pending scale; no provider XML).
-  `KtxCompareTest.diffToolbarControls` finds the diff toolbar controls as `KtxToggleButton` /
-  `KtxToolbarButton` and checks tooltip, accessible name, empty `text` and icon — not `text`.
+  state transfer/cache, canBeMergedWith, pending scale; no provider XML),
+  `KtxSubtractCompareTest` (subtract mode/stages, overlay resampling/threshold/colour,
+  fit on mode entry for both sync states and on return to NORMAL for both sides with live sync
+  still working after return, late-splitter-expansion race tests for the entry and the return
+  fit (event queue drained before layout; failed on a fit computed on the old bounds), one-shot
+  sync on stage transitions, re-entry after a remembered AFTER stage keeping the entry fit
+  (the stage reset arms no stage sync), broken-side fallbacks, coalescing, dispose, offscreen
+  renders `build/reports/render/compare-subtract*.png`),
+  `KtxOverlayTest` (JUnit 5 overlay math: threshold scaling, max-channel delta, SrcOver,
+  nearest-neighbour).
+  `KtxCompareTest.diffToolbarControls` finds the diff toolbar controls as two
+  `KtxToggleButton`s (sync and subtract, picked by icon) and two `KtxToolbarButton`s (match
+  colour swatch and Single view, picked by type/icon), and checks tooltip, accessible name,
+  empty `text` and icon — not `text`.
 - Toolbar tests: `KtxToolbarLayoutTest` (JUnit 5 geometry: one row with right-pinned actions,
   actions wrapping below the left group, multi-row wrap, preferred height growing as the width
   drops, no overlaps, hidden left-group components skipped), `KtxToolbarButtonTest` (flat flags,
   square and text preferred sizes, disabled icon, click action, hover/pressed/idle/disabled
   paints), `KtxToggleButtonTest` (icon slots and disabled variants, square size, flat flags,
-  painted selected state, click-driven toggle), `KtxToolbarTest` (editor toolbar built on
+  painted selected state, click-driven toggle), `KtxColorSwatchButtonTest` (flat square
+  icon-only swatch, tooltip as accessible name, icon rebuild on colour change, click action,
+  slider factory), `KtxToolbarTest` (editor toolbar built on
   `KtxToolbarLayout`; every toolbar button is a flat square icon-only `KtxToolbarButton` whose
   tooltip doubles as the accessible name and matches the expected `AllIcons` icon; error-card
   buttons keep visible captions with leading icons; the narrow toolbar wraps actions below the
@@ -207,10 +236,11 @@ it), and leave `plugin.xml` alone.
 - Diff tool tests: `KtxDiffToolTest` (canShow matrix for local and revision pairs against
   mixed, empty and DocumentContent sides, three-content and no-project requests;
   BinaryDiffTool suppression in any tool order; pixel-exact decode of revision contents;
-  hidden Single view button and default Sync views; dispose safety; EP registration and order
+  sync and subtract toggles found by icon, match colour swatch hidden in NORMAL and hidden
+  Single view button, default Sync views; dispose safety; EP registration and order
   before BinaryDiffTool; offscreen render to `build/reports/render/diff-tool.png`).
 - After canvas changes, run `test` and inspect `build/reports/render/*.png` (including
-  `compare.png` and `diff-tool.png`).
+  `compare.png`, `compare-subtract*.png` and `diff-tool.png`).
 
 ## Release checklist
 
@@ -285,23 +315,85 @@ Only when explicitly asked to release:
   tab is still ephemeral (`mock://` light file is not resolvable on restart).
 - All three toolbars (`KtxEditorPanel`, `KtxDiffSidePanel`, `KtxDiffPanel`) are a single
   `JPanel(KtxToolbarLayout(leftCount = N))`: N is 10 for the editor and side panels (counting the
-  hidden layer/face/slice pairs) and 2 for the diff panel. Do not replace the layout with
+  hidden layer/face/slice pairs) and 5 for the diff panel (sync toggle, subtract toggle, stage
+  slider, threshold slider, threshold value label). Do not replace the layout with
   `FlowLayout` (always reports one row, so the wrapped rows are clipped and the preferred height
   goes stale) or `BorderLayout` with WEST/EAST (the groups overlap instead of wrapping when the
   toolbar narrows). Toolbar controls come only from `KtxToolbar` (`iconButton`, `labeledButton`,
-  `toggle`), which wires the `AllIcons` icon, tooltip, accessible name, margin and listener the
-  same way. Icon-only buttons carry no text — the caption is the tooltip (and the accessible
-  name); only the error card uses `labeledButton` with a visible caption and a leading icon.
+  `toggle`, `slider`, `colorSwatch`), which wires the icon, tooltip, accessible name, margin and
+  listener the same way. Icon-only buttons carry no text — the caption is the tooltip (and the
+  accessible name); only the error card uses `labeledButton` with a visible caption and a leading
+  icon.
 - `KtxToolbarButton` and `KtxToggleButton` are flat subclasses that paint their own hover and
   pressed tints (`JBUI.CurrentTheme.ActionButton`) and sync `disabledIcon` via
   `IconLoader.getDisabledIcon`: the platform UI paints no checked state for a flat toggle and no
   hover/pressed tint for a flat button. Both are ports of `XlsToolbarButton`/`XlsToggleButton`
   in xls-plugin. `KtxToggleButton` is icon-only with `normalIcon`/`selectedIcon` slots
   (`selectedIcon` defaults to `normalIcon`) and is always square. Do not replace them with plain
-  `JButton`/`JToggleButton`.
+  `JButton`/`JToggleButton`. `KtxColorSwatchButton` extends `KtxToolbarButton` and repaints its
+  icon (colour over a checkerboard) whenever `color` changes. It is the one exception to the
+  "tooltip = accessible name" convention: in the comparison toolbar its `accessibleName` is
+  `compare.matchColor` while the tooltip is `compare.matchColor.tooltip`; the panel exception is
+  pinned by `KtxCompareTest.testPanelWithoutBackButtonKeepsSyncAndHidesExitButton`, the factory
+  default (`accessibleName == tooltip`) by
+  `KtxColorSwatchButtonTest.testTooltipDoublesAsAccessibleName`, and `KtxDiffToolTest` only pins
+  the swatch being hidden in NORMAL. Do not "align" the swatch to the convention, that breaks the
+  a11y name.
 - `AllIcons.Diff.Compare` and `AllIcons.Actions.ShowDiff` do not exist in the 2025.2 (252)
   platform API, so the Sync views toggle uses `AllIcons.Diff.ArrowLeftRight` (Single view uses
-  `AllIcons.Actions.Back`). Compiling against 252 catches any icon that ships only in newer IDEs.
+  `AllIcons.Actions.Back`) and the Subtract comparison toggle uses `AllIcons.Actions.Diff`.
+  Compiling against 252 catches any icon that ships only in newer IDEs.
+- In SUBTRACT the hidden side stays in the `JBSplitter` and is toggled with `isVisible` plus
+  `revalidate`/`repaint`: the visible child gets all the space and the splitter keeps its
+  proportion, while both canvases stay alive with bounds. This is the supported SUBTRACT path;
+  do not remove/re-add sides or replace the splitter.
+- `com.intellij.ui.ColorChooser` is deprecated — the match colour dialog goes through
+  `ColorChooserService.instance.showDialog(..., enableOpacity = true)`. `KtxDiffPanel.pickColor`
+  is the seam tests replace to avoid the modal dialog; do not open the platform dialog directly
+  from tests.
+- Subtraction overlay: `OverlaySource` is built off the EDT and cached by image identity
+  (`before === ... && after === ...`); a single-slot queue coalesces requests (the last one wins)
+  and only `render` reruns for a new threshold or match colour. `overlayGeneration` is bumped
+  only on invalidation (leaving SUBTRACT, a stage change, `dropOverlay`, dispose); image,
+  threshold and colour changes enqueue with the current generation, and FIFO order plus the
+  identity check keep the latest request effective. A side showing its error card is not
+  overlay-eligible (`overlayEligible()`, `onErrorShown` -> `dropOverlay()`); returning to a valid
+  level rebuilds the overlay, including a cached level, whose cache hit also restores the image
+  card (`errorShown = false`, `showCard(CARD_IMAGE)`). The side display override
+  (`setDisplayOverride`/`clearDisplayOverride`) changes only what the canvas paints: `current`,
+  the LRU cache and the combos stay untouched.
+- View continuity: entering SUBTRACT silently fits the visible (left) canvas into the
+  full-width viewport, returning to NORMAL silently fits each side into its own half
+  independently of Sync views, and the old exit carry-over sync is gone. Mode-change fits go
+  through `KtxDiffPanel.fitOnModeChange`: an immediate `ImageCanvas.fitSilently()` on the
+  current bounds plus a one-shot `componentResized` corrective listener (`modeFitListeners`)
+  that refits on the final bounds and removes itself; `cancelModeFitListener` replaces the
+  pending listener on the next mode change, is also called for the right canvas on SUBTRACT
+  entry (a leftover listener from an earlier exit must not fire when the hidden side expands on
+  a stage change), and `dispose` cancels every listener. The resize listener is the fix for the
+  fit race: the splitter's expansion layout pass is not ordered against queued EDT tasks, so a
+  fit queued with `invokeLater` (the old `applyViewAfterLayout` path) runs on the half-width
+  bounds and is never recomputed; `validate()` is no substitute -- it is a no-op without a peer
+  (headless panel), `validateTree()` recurses only into invalid children, and `JBSplitter`
+  assigns bounds to the visible child without revalidating its inner layout, so a resize event
+  is the only deterministic "bounds are final" signal. Until that resize event lands, the
+  immediate fit still reflects the pre-layout bounds, so the view temporarily matches the stale
+  width; a normal EDT cycle drains layout and resize events before painting, so no such frame
+  is shown, but a deferred layout pass would paint a stale-width frame. Known limitation: if
+  the canvas never resizes after a mode change (hidden or unlaid-out panel), the armed
+  listener stays until the next mode change or `dispose`, and an unrelated resize in between
+  refits and wipes any manual pan/zoom. Do not replace `fitSilently` with the public `fit()` on
+  mode changes: `onViewChanged` feeds the live `UvViewSync`, so one side's fit would overwrite
+  the other's. A canvas that has no image yet is skipped: the initial pending fit applies on
+  the current bounds once the image is shown. Stage transitions inside SUBTRACT keep the
+  one-shot sync (`syncFromLeft` into AFTER / `syncFromRight` out of AFTER) when sync is enabled,
+  and it must wait until the target canvas has bounds (`applyViewAfterLayout`), because
+  `ImageCanvas.setUvView` is a no-op while the canvas is not laid out. The stage reset on mode
+  entry passes COMPARE as the previous stage, so it arms no stage-transition sync: a remembered
+  AFTER (leaving SUBTRACT keeps the stage) must not queue `syncFromRight` over the entry fit
+  when the bounds stay unchanged. Live pan/zoom sync is unchanged in NORMAL, including after
+  returning from SUBTRACT. In SUBTRACT the comparison is always raw R,G,B,A, while the overlay is
+  drawn through the left side's channel selector (`showCurrent` -> `ChannelRender`).
 - `KtxEditorPanel`/`KtxEditorState` are single-view only: the in-editor Compare button, file
   chooser, `startCompare`/`exitCompare`/`isComparing` and the compare fields of
   `KtxEditorState` are gone; comparison state lives in `KtxDiffEditorState`. The Single view

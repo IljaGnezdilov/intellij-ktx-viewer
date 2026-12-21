@@ -37,8 +37,8 @@ class ImageCanvas : JComponent() {
 
     /**
      * Notified after a user or command view change: pan drag, wheel zoom, [zoomIn], [zoomOut],
-     * [fit], [actualSize]. Never called from [showImage], [replaceImage], [setScale], [setUvView]
-     * or the pending-scale fit path.
+     * [fit], [actualSize]. Never called from [showImage], [replaceImage], [setScale], [setUvView],
+     * [fitSilently] or the pending-scale fit path.
      */
     var onViewChanged: (() -> Unit)? = null
 
@@ -85,6 +85,14 @@ class ImageCanvas : JComponent() {
 
     /** Fits the image into the viewport without zooming in beyond 8x. */
     fun fit() = fitInternal(notify = true)
+
+    /**
+     * The same fit geometry as [fit] but silent: no [onViewChanged] notification. For fitting the
+     * view as part of a state change rather than a user command, where a notification would
+     * trigger the reaction wired to it -- the comparison panel fits both sides silently on mode
+     * changes so the live sync cannot copy one side's fit over the other's.
+     */
+    internal fun fitSilently() = fitInternal(notify = false)
 
     /**
      * The fit body; [notify] selects whether a command-driven call reports the new view. The

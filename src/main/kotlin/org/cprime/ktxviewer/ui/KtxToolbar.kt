@@ -1,6 +1,8 @@
 package org.cprime.ktxviewer.ui
 
+import com.intellij.ui.components.JBSlider
 import com.intellij.util.ui.JBUI
+import java.awt.Color
 import javax.swing.Icon
 
 /**
@@ -47,5 +49,21 @@ object KtxToolbar {
             accessibleContext.accessibleName = accessibleName
             margin = JBUI.insets(4)
             addActionListener { onToggle(isSelected) }
+        }
+
+    /** Slider without a text label: the caption is its tooltip (and the accessible name). */
+    fun slider(min: Int, max: Int, value: Int, tooltip: String): JBSlider =
+        JBSlider(min, max, value).apply {
+            toolTipText = tooltip
+            accessibleContext.accessibleName = tooltip
+        }
+
+    /** Swatch button for the match colour: a flat square button showing [color]. */
+    fun colorSwatch(color: Color, tooltip: String, action: () -> Unit): KtxColorSwatchButton =
+        KtxColorSwatchButton(color).apply {
+            toolTipText = tooltip
+            accessibleContext.accessibleName = tooltip
+            margin = JBUI.insets(4)
+            addActionListener { action() }
         }
 }

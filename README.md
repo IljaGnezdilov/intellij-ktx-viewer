@@ -87,6 +87,10 @@ Basis Universal encoder default to Zstandard, so this covers real UASTC textures
   sizes; toggling it turns synchronization off and on;
 - **Single view** closes the comparison tab and opens the left texture in the single-view
   editor;
+- **Subtract comparison** (icon toggle in the comparison toolbar) shows both textures in one
+  viewport: switch between the left texture, a subtraction overlay in UV coordinates and the
+  right texture, adjust the match threshold and colour; see
+  [Subtract comparison](#subtract-comparison);
 - comparison tabs are ephemeral: they do not survive an IDE restart, and every Ctrl+D opens a
   new tab. The comparison state — both sides' mip/layer/face/slice/channel selection, zoom
   and the Sync views toggle — is carried over when the tab is split or moved to another tab
@@ -98,6 +102,44 @@ Basis Universal encoder default to Zstandard, so this covers real UASTC textures
 Decoding is done in strips on a small pool of daemon threads, so a 2048×2048 ASTC
 texture opens in well under a second on a normal machine.
 
+### Subtract comparison
+
+The comparison tab has a second mode, **Subtract comparison**, toggled by the subtract icon
+in its toolbar (tooltip "Overlay the textures by subtraction in UV coordinates"). The default
+mode stays the side-by-side view described above. In Subtract comparison one viewport fills
+the tab:
+
+- the stage slider has three fixed positions: **Before** (the left texture full width),
+  **Compare** (the subtraction overlay; only the left canvas is visible) and **After** (the
+  right texture full width). Every entry into the mode starts at **Compare**;
+- the left side's mip/layer/face/slice selectors are available in Before and Compare, the
+  right side's only in After;
+- the threshold slider (0–100%, default 0%) decides which pixels count as identical: a pixel
+  matches when the largest difference across the R, G, B and A channels is within the chosen
+  share of 255. 0% is strict equality and 100% matches everything;
+- the colour swatch opens the platform colour chooser with opacity enabled and sets the
+  colour that covers matching pixels; the default is a light translucent tint, RGB(255, 240,
+  190) with alpha 128;
+- the overlay is compared in UV [0, 1]: the right texture is resampled nearest-neighbour to
+  the left resolution. Matching pixels are covered with the match colour composited over the
+  right pixel; the match colour is translucent, so the checkerboard shows through transparent
+  and semi-transparent pixels, while over opaque pixels the tint is opaque. Differing pixels
+  keep the right texture's natural colours. The comparison always uses raw R, G, B and A; the
+  overlay is displayed through the left side's channel selector, while the right side's channel
+  selector applies to its own After view;
+- **Sync views** is hidden in this mode. Switching between the normal mode and Subtract
+  comparison always fits and centres the image, regardless of Sync views: on entry the left
+  texture is fitted into the full-width viewport, and on return to the normal mode each side is
+  fitted into its own half. Inside the mode, with sync on (the toggle keeps the value from the
+  normal mode), switching Before ↔ Compare ↔ After still carries the shared pan and zoom
+  across once; with sync off each view keeps its own zoom. Live pan/zoom sync in the normal
+  mode is unchanged;
+- if a side has not decoded or failed, no overlay is built: Compare shows the left texture or
+  its error card, and the right error card is visible in After; the tab stays usable;
+- the mode, stage, threshold and colour are ephemeral and are not part of the editor state: a
+  split/move copy of the tab opens in the normal mode, while the Sync views value and both
+  sides' selections are still carried over as before.
+
 ### Comparing textures in VCS diffs
 
 The plugin registers a platform diff tool for KTX pairs, so a diff of two texture versions opens
@@ -107,12 +149,13 @@ the same side-by-side view as the Ctrl+D comparison tab instead of the built-in 
   **Show Diff** (or compare a commit with the working copy);
 - **Local Changes** (Commit tool window): open the diff of a modified `.ktx`/`.ktx2` file.
 
-Each side keeps its own mip/layer/face/slice/channel selection, zoom controls and background
-decoding; a side that cannot be decoded shows its error card on that side only. The
-**Single view** button is not shown here: the diff window owns the tab, so closing the diff
-tab is the way back. The platform's diff toolbar (titles, navigation and diff options) stays
-native; the tool chooser no longer offers the binary view for KTX pairs, because the KTX tool
-suppresses the binary tool.
+The same comparison panel and toolbar are used, including the **Subtract comparison**
+toggle. Each side keeps its own mip/layer/face/slice/channel selection, zoom controls and
+background decoding; a side that cannot be decoded shows its error card on that side only.
+The **Single view** button is not shown here: the diff window owns the tab, so closing the
+diff tab is the way back. The platform's diff toolbar (titles, navigation and diff options)
+stays native; the tool chooser no longer offers the binary view for KTX pairs, because the KTX
+tool suppresses the binary tool.
 
 Limitations — these stay on the native diff:
 
@@ -208,10 +251,12 @@ ui/      ImageCanvas    zoom/pan, checkerboard, pixel hover, offscreen renderabl
          KtxInfoPanel   metadata panel
          KtxToolbarButton  flat button with self-painted hover/pressed tints, square icon mode
          KtxToggleButton   flat square icon toggle with an explicitly painted checked state
+         KtxColorSwatchButton  flat square colour swatch button
          KtxToolbarLayout  toolbar layout: left group, actions pinned right, wrap when narrow
-         KtxToolbar     toolbar factory: icon button, labeled button, icon toggle
+         KtxToolbar     toolbar factory: icon button, labeled button, icon toggle, slider, swatch
 editor/  KtxFileEditorProvider / KtxFileEditor / KtxEditorPanel / KtxEditorState
          KtxDiffFileEditorProvider / KtxDiffFileEditor / KtxDiffPanel / KtxDiffSidePanel
+         KtxOverlay     subtraction comparison modes, threshold/colour math and overlay render
          KtxDiffVirtualFile / KtxDiffFileType / KtxDiffEditorState
          KtxCompareFilesAction / KtxCompareActionInstaller
          KtxDiffTool / KtxDiffViewer

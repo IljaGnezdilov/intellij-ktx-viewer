@@ -16,6 +16,7 @@ import org.cprime.ktxviewer.KtxViewerBundle
 import org.cprime.ktxviewer.TestTextures
 import org.cprime.ktxviewer.decode.DecodedImage
 import org.cprime.ktxviewer.ui.ChannelView
+import org.cprime.ktxviewer.ui.KtxColorSwatchButton
 import org.cprime.ktxviewer.ui.KtxToggleButton
 import org.cprime.ktxviewer.ui.KtxToolbarButton
 import org.cprime.ktxviewer.ui.KtxToolbarLayout
@@ -208,9 +209,29 @@ class KtxCompareTest : BasePlatformTestCase() {
             ?: error("the diff panel must start with a toolbar container")
         val toggles = toolbar.components.filterIsInstance<JToggleButton>()
         val buttons = toolbar.components.filterIsInstance<JButton>()
-        assertEquals("the no-back toolbar must hold exactly one sync toggle", 1, toggles.size)
-        assertEquals("the no-back panel must not create the Single view button", 0, buttons.size)
-        val toggle = toggles.single()
+        assertEquals("the no-back toolbar must hold the sync and subtract toggles", 2, toggles.size)
+        assertEquals("the no-back toolbar must hold only the match colour swatch", 1, buttons.size)
+        assertTrue(
+            "the no-back panel must not create the Single view button",
+            buttons.none { it.icon === AllIcons.Actions.Back },
+        )
+        val swatch = buttons.single()
+        assertTrue(
+            "the match colour swatch must be a flat KtxColorSwatchButton, found ${swatch.javaClass.name}",
+            swatch is KtxColorSwatchButton,
+        )
+        assertTrue("the swatch must be icon-only", swatch.text.isEmpty())
+        assertEquals(
+            "the swatch tooltip must carry the compare.matchColor.tooltip label",
+            KtxViewerBundle.message("compare.matchColor.tooltip"),
+            swatch.toolTipText,
+        )
+        assertEquals(
+            "the swatch accessible name must carry the compare.matchColor label",
+            KtxViewerBundle.message("compare.matchColor"),
+            swatch.accessibleContext.accessibleName,
+        )
+        val toggle = toggles.single { it.icon === AllIcons.Diff.ArrowLeftRight }
         assertEquals(
             "the toggle tooltip must carry the compare.sync.tooltip label",
             KtxViewerBundle.message("compare.sync.tooltip"),
@@ -1001,18 +1022,19 @@ class KtxCompareTest : BasePlatformTestCase() {
 
     /**
      * The diff toolbar controls, found structurally: the diff panel's first child is its NORTH
-     * toolbar holding exactly one [KtxToggleButton] (sync) and one [KtxToolbarButton] (Single
-     * view). Both are icon-only: the caption lives in the tooltip and accessible name.
+     * toolbar holding two [KtxToggleButton]s (sync, subtract) and two [KtxToolbarButton]s (match
+     * colour swatch, Single view); the sync toggle and the back button are picked by their icon.
+     * Both are icon-only: the caption lives in the tooltip and accessible name.
      */
     private fun diffToolbarControls(diff: KtxDiffPanel): Pair<JToggleButton, JButton> {
         val toolbar = diff.components.firstOrNull() as? Container
             ?: error("the diff panel must start with a toolbar container")
         val toggles = toolbar.components.filterIsInstance<KtxToggleButton>()
         val buttons = toolbar.components.filterIsInstance<KtxToolbarButton>()
-        assertEquals("the diff toolbar must hold exactly one sync toggle", 1, toggles.size)
-        assertEquals("the diff toolbar must hold exactly one Single view button", 1, buttons.size)
-        val toggle = toggles.single()
-        val back = buttons.single()
+        assertEquals("the diff toolbar must hold the sync and subtract toggles", 2, toggles.size)
+        assertEquals("the diff toolbar must hold the swatch and Single view buttons", 2, buttons.size)
+        val toggle = toggles.single { it.icon === AllIcons.Diff.ArrowLeftRight }
+        val back = buttons.single { it.icon === AllIcons.Actions.Back }
         assertEquals(
             "the toggle tooltip must carry the compare.sync.tooltip label",
             KtxViewerBundle.message("compare.sync.tooltip"),

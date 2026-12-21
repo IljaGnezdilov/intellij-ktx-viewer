@@ -22,7 +22,7 @@ import javax.swing.JButton
  * [square] makes the button square (preferred size = height × height); used for icon-only toolbar
  * buttons, where the LAF minimum width would be a long rectangle (about 86 px for a 16 px icon).
  */
-class KtxToolbarButton(text: String = "", private val square: Boolean = false) : JButton(text) {
+open class KtxToolbarButton(text: String = "", private val square: Boolean = false) : JButton(text) {
 
     init {
         isFocusable = false
