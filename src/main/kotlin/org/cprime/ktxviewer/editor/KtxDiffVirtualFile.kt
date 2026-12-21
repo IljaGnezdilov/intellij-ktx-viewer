@@ -40,8 +40,8 @@ internal class KtxDiffVirtualFile(
 }
 
 /**
- * File type of the synthetic comparison file. Binary and read-only like [org.cprime.ktxviewer.KtxFileType],
- * so the platform never tries to read the empty payload as text.
+ * The synthetic comparison file is binary so the IDE never opens its empty payload as text.
+ * Its type stays read-only because users cannot associate real files with comparison tabs.
  */
 internal object KtxDiffFileType : FileType {
 

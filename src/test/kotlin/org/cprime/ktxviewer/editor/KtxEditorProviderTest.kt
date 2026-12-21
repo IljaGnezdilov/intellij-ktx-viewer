@@ -1,7 +1,9 @@
 package org.cprime.ktxviewer.editor
 
+import com.intellij.openapi.application.WriteAction
 import com.intellij.openapi.fileEditor.FileEditorPolicy
 import com.intellij.openapi.fileEditor.FileEditorProvider
+import com.intellij.openapi.fileTypes.ExtensionFileNameMatcher
 import com.intellij.openapi.fileTypes.FileTypeManager
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VirtualFile
@@ -36,7 +38,15 @@ class KtxEditorProviderTest : BasePlatformTestCase() {
         }
     }
 
-    fun testProviderClaimsTextureExtensionsOnly() {
+    fun testProviderAcceptsCustomFileAssociation() {
+        withKtxExtension("myktx") {
+            val file = addFile("tex.myktx", TestTextures.rgba8(2, 2, IntArray(4) { -1 }))
+            assertSame(KtxFileType.INSTANCE, FileTypeManager.getInstance().getFileTypeByFile(file))
+            assertTrue("the viewer must accept the associated file", KtxFileEditorProvider().accept(project, file))
+        }
+    }
+
+    fun testProviderAcceptsDefaultTextureExtensions() {
         val provider = KtxFileEditorProvider()
         assertTrue("ktx is accepted", provider.accept(project, addFile("a.ktx", TestTextures.rgba8(2, 2, IntArray(4) { -1 }))))
         assertTrue("KTX2 is accepted", provider.accept(project, addFile("b.KTX2", TestTextures.rgba8(2, 2, IntArray(4) { -1 }))))
@@ -94,6 +104,9 @@ class KtxEditorProviderTest : BasePlatformTestCase() {
         // regression guard for that dialog.
         assertEquals(KtxFileType.INSTANCE, FileTypeManager.getInstance().getFileTypeByFile(ktx))
         assertEquals(KtxFileType.INSTANCE, FileTypeManager.getInstance().getFileTypeByFile(ktx2))
+        val provider = KtxFileEditorProvider()
+        assertTrue(provider.accept(project, ktx))
+        assertTrue(provider.accept(project, ktx2))
         assertTrue("textures must stay out of indexing", KtxFileType.INSTANCE.isBinary)
         assertFalse("the IDE must allow file type associations", KtxFileType.INSTANCE.isReadOnly)
         val icon = KtxFileType.INSTANCE.icon
@@ -159,5 +172,16 @@ class KtxEditorProviderTest : BasePlatformTestCase() {
         file.writeBytes(bytes)
         return LocalFileSystem.getInstance().refreshAndFindFileByIoFile(file)
             ?: error("cannot create $name")
+    }
+}
+
+internal fun withKtxExtension(extension: String, block: () -> Unit) {
+    val manager = FileTypeManager.getInstance()
+    val matcher = ExtensionFileNameMatcher(extension)
+    WriteAction.run<RuntimeException> { manager.associate(KtxFileType.INSTANCE, matcher) }
+    try {
+        block()
+    } finally {
+        WriteAction.run<RuntimeException> { manager.removeAssociation(KtxFileType.INSTANCE, matcher) }
     }
 }

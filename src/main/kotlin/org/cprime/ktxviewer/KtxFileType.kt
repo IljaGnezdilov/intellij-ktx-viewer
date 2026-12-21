@@ -2,6 +2,7 @@ package org.cprime.ktxviewer
 
 import com.intellij.openapi.fileTypes.FileType
 import com.intellij.openapi.util.IconLoader
+import com.intellij.openapi.vfs.VirtualFile
 import javax.swing.Icon
 
 /**
@@ -33,6 +34,13 @@ class KtxFileType private constructor() : FileType {
     companion object {
         @JvmField
         val INSTANCE: KtxFileType = KtxFileType()
+
+        /** Honour user associations and keep the default extensions even if another plugin claims them. */
+        internal fun matches(file: VirtualFile): Boolean {
+            if (file.fileType === INSTANCE) return true
+            val extension = file.extension ?: return false
+            return extension.equals("ktx", ignoreCase = true) || extension.equals("ktx2", ignoreCase = true)
+        }
     }
 }
 

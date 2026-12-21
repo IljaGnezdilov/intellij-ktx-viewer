@@ -74,9 +74,9 @@ Basis Universal encoder default to Zstandard, so this covers real UASTC textures
 - decoded levels are cached (256 MiB LRU), decoding runs in the background with a
   progress bar;
 - `Reload` re-reads the file after the asset is re-exported;
-- **Compare** two textures: select exactly two `.ktx`/`.ktx2` files in the Project view and
-  press **Ctrl+D** (the platform's Compare File Paths action). The first selected file becomes
-  the left side, the second the right one; the comparison opens in its own tab titled
+- To **compare** two textures, select two KTX files in the Project view and press **Ctrl+D**
+  (Compare File Paths). Custom filename associations also work here. The first file appears
+  on the left and the second on the right. The comparison opens in its own tab titled
   `left ↔ right`. Any other selection keeps the platform's native Compare File Paths
   behaviour;
 - in the comparison tab each side has its own mip/layer/face/slice/channel selection, zoom

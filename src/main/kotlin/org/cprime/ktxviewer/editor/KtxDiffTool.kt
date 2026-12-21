@@ -55,18 +55,12 @@ class KtxDiffTool : FrameDiffTool, SuppressiveDiffTool {
             return left to right
         }
 
-        /**
-         * The VirtualFile of a byte-backed FileContent with a KTX type/extension; otherwise null.
-         * The extension is null for a name without a dot, so it is never dereferenced directly.
-         */
+        /** Returns the underlying file only for byte-backed KTX content. */
         internal fun ktxFile(content: DiffContent): VirtualFile? {
             if (content !is FileContent) return null
             val file = content.file
             if (!file.isValid || file.isDirectory) return null
-            val ktx = file.fileType === KtxFileType.INSTANCE ||
-                file.extension?.equals("ktx", ignoreCase = true) == true ||
-                file.extension?.equals("ktx2", ignoreCase = true) == true
-            return if (ktx) file else null
+            return if (KtxFileType.matches(file)) file else null
         }
     }
 }
