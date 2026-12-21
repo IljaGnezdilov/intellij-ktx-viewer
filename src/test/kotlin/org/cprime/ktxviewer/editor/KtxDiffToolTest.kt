@@ -23,12 +23,16 @@ import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.testFramework.PlatformTestUtil
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import com.intellij.ui.components.JBLabel
+import com.intellij.ui.components.JBSlider
 import org.cprime.ktxviewer.KtxFileType
 import org.cprime.ktxviewer.KtxViewerBundle
 import org.cprime.ktxviewer.TestTextures
 import org.cprime.ktxviewer.decode.DecodedImage
 import org.cprime.ktxviewer.ui.ImageCanvas
+import org.cprime.ktxviewer.ui.KtxColorSwatchButton
+import org.cprime.ktxviewer.ui.KtxRadioButton
 import org.cprime.ktxviewer.ui.KtxToggleButton
+import org.cprime.ktxviewer.ui.KtxToolbarLayout
 import java.awt.BorderLayout
 import java.awt.Component
 import java.awt.Container
@@ -43,8 +47,8 @@ import javax.swing.SwingUtilities
  * Acceptance tests for the KTX Viewer's presence in the platform diffs (the VCS diff tabs):
  * [KtxDiffTool] must claim KTX pairs inside a [com.intellij.diff.requests.ContentDiffRequest]
  * (Git Log revisions, commit vs commit, commit vs working copy, ...), suppress
- * [BinaryDiffTool] and embed a [KtxDiffPanel] with the Single view button hidden into the diff
- * window.
+ * [BinaryDiffTool] and embed a [KtxDiffPanel] with the Single view button hidden (the mode
+ * controls stay in its top toolbar) into the diff window.
  *
  * Contract under test (architect plan, section 5):
  * - `canShow` is true only for two-content requests whose both sides are [FileContent] of a KTX
@@ -55,8 +59,9 @@ import javax.swing.SwingUtilities
  * - `getName()` resolves the `diffTool.name` bundle key; `getSuppressedTools()` returns exactly
  *   [BinaryDiffTool]; [DiffUtil.filterSuppressedTools] drops the binary tool whenever the KTX
  *   tool is in the list (any order) and leaves a list without it untouched.
- * - `createComponent` embeds a [KtxDiffPanel] that syncs views by default, holds exactly one
- *   toolbar toggle and no back button, focuses the panel's preferred component, answers
+ * - `createComponent` embeds a [KtxDiffPanel] that syncs views by default, creates the top
+ *   toolbar with the mode controls and no back button (the sync toggle leads the right side
+ *   toolbar), focuses the panel's preferred component, answers
  *   `init()` with toolbar components and feeds a SOUTH status label from the panel's hover text;
  *   both revision sides decode exactly like a local pair.
  * - `dispose` is safe before and after the decode and twice in a row; `panelOrNull()` is null
@@ -325,19 +330,61 @@ class KtxDiffToolTest : BasePlatformTestCase() {
 
         assertTrue("the embedded panel must sync views by default", diffPanel.isSyncEnabled())
 
-        val toolbar = diffPanel.components.firstOrNull() as? Container
-            ?: error("the diff panel must start with a toolbar container")
-        val toggles = toolbar.components.filterIsInstance<KtxToggleButton>()
-        val buttons = toolbar.components.filterIsInstance<JButton>()
-        assertEquals("the diff toolbar must hold exactly one toggle", 1, toggles.size)
-        assertEquals("the Single view button must be hidden in the diff context", 0, buttons.size)
-        val toggle = toggles.single()
+        val topToolbar = diffPanel.components.firstOrNull() as? Container
+        assertTrue(
+            "the no-back panel must still create a top toolbar for the mode controls",
+            topToolbar?.layout is KtxToolbarLayout,
+        )
+        assertEquals(
+            "the embedded no-back top toolbar must hold only the seven mode controls",
+            7,
+            topToolbar?.componentCount,
+        )
+        assertTrue(
+            "the Single view button must not exist in the diff context",
+            descendants(diffPanel).none { it is JButton && it.icon === AllIcons.Actions.Back },
+        )
+        val sides = descendants(diffPanel).filterIsInstance<KtxDiffSidePanel>().toList()
+        assertEquals("the diff panel must embed exactly two sides", 2, sides.size)
+        val rightSide = sides.first { it.canvas === diffPanel.rightCanvas() }
+        val rightToolbar = rightSide.components.firstOrNull() as? Container
+            ?: error("the right side must start with a toolbar container")
+        val top = topToolbar ?: error("the embedded panel must have a top toolbar")
+
+        val rightToggles = rightToolbar.components.filterIsInstance<KtxToggleButton>()
+        assertEquals("the right side toolbar must hold the sync toggle", 1, rightToggles.size)
+        val toggle = rightToggles.single { it.icon === AllIcons.Diff.ArrowLeftRight }
         assertSame(
             "the toggle must show the sync icon",
             AllIcons.Diff.ArrowLeftRight,
             toggle.icon,
         )
         assertTrue("the toggle must be icon-only", toggle.text.isEmpty())
+        assertTrue("the sync toggle must be visible in NORMAL mode", toggle.isVisible)
+        assertSame(
+            "the sync toggle must be the first component of the right side toolbar",
+            toggle,
+            rightToolbar.components.first(),
+        )
+
+        val topToggles = top.components.filterIsInstance<KtxToggleButton>()
+        assertEquals("the top toolbar must hold the subtract toggle", 1, topToggles.size)
+        assertSame(
+            "the subtract toggle must show the Diff icon",
+            AllIcons.Actions.Diff,
+            topToggles.single().icon,
+        )
+        assertTrue("the subtract toggle must be visible in NORMAL mode", topToggles.single().isVisible)
+        val swatch = top.components.filterIsInstance<KtxColorSwatchButton>().single()
+        assertFalse(
+            "the swatch must start hidden in NORMAL mode",
+            swatch.isVisible,
+        )
+        val radios = top.components.filterIsInstance<KtxRadioButton>()
+        assertEquals("the top toolbar must hold the three stage radios", 3, radios.size)
+        assertTrue("the stage radios must start hidden in NORMAL mode", radios.none { it.isVisible })
+        val thresholdSlider = top.components.filterIsInstance<JBSlider>().single()
+        assertFalse("the threshold slider must start hidden in NORMAL mode", thresholdSlider.isVisible)
 
         assertSame(
             "the viewer must focus the panel's preferred component",

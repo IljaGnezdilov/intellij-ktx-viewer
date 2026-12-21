@@ -16,6 +16,8 @@ import org.cprime.ktxviewer.KtxViewerBundle
 import org.cprime.ktxviewer.TestTextures
 import org.cprime.ktxviewer.decode.DecodedImage
 import org.cprime.ktxviewer.ui.ChannelView
+import org.cprime.ktxviewer.ui.KtxColorSwatchButton
+import org.cprime.ktxviewer.ui.KtxRadioButton
 import org.cprime.ktxviewer.ui.KtxToggleButton
 import org.cprime.ktxviewer.ui.KtxToolbarButton
 import org.cprime.ktxviewer.ui.KtxToolbarLayout
@@ -27,13 +29,16 @@ import java.awt.Rectangle
 import java.awt.image.BufferedImage
 import java.io.File
 import java.nio.file.Files
+import java.util.Collections
 import javax.imageio.ImageIO
 import javax.swing.Icon
 import javax.swing.JButton
 import javax.swing.JComboBox
+import javax.swing.JComponent
 import javax.swing.JPanel
 import javax.swing.JTextArea
 import javax.swing.JToggleButton
+import javax.swing.RepaintManager
 import javax.swing.SwingUtilities
 
 /**
@@ -204,13 +209,54 @@ class KtxCompareTest : BasePlatformTestCase() {
         layoutRecursively(panel)
         spinEventQueue(5)
 
-        val toolbar = panel.components.firstOrNull() as? Container
-            ?: error("the diff panel must start with a toolbar container")
-        val toggles = toolbar.components.filterIsInstance<JToggleButton>()
-        val buttons = toolbar.components.filterIsInstance<JButton>()
-        assertEquals("the no-back toolbar must hold exactly one sync toggle", 1, toggles.size)
-        assertEquals("the no-back panel must not create the Single view button", 0, buttons.size)
-        val toggle = toggles.single()
+        val topToolbar = topToolbarOf(panel)
+            ?: error("the no-back panel must still create a top toolbar for the mode controls")
+        assertTrue(
+            "the no-back panel must start with its top toolbar",
+            panel.components.firstOrNull() === topToolbar,
+        )
+        assertTrue(
+            "the no-back panel must not create the Single view button",
+            descendants(panel).none { it is JButton && it.icon === AllIcons.Actions.Back },
+        )
+        assertEquals(
+            "the no-back top toolbar must hold only the seven mode controls",
+            7,
+            topToolbar.componentCount,
+        )
+        val rightToolbar = sideToolbarOf(sidePanelsOf(panel).first { it.canvas === panel.rightCanvas() })
+        val toggles = rightToolbar.components.filterIsInstance<KtxToggleButton>()
+        assertEquals("the right side toolbar must hold the sync toggle", 1, toggles.size)
+        val swatch = topToolbar.components.filterIsInstance<KtxColorSwatchButton>().single()
+        assertEquals(
+            "the match colour swatch must be a flat KtxColorSwatchButton",
+            KtxColorSwatchButton::class.java,
+            swatch.javaClass,
+        )
+        assertTrue("the swatch must be icon-only", swatch.text.isEmpty())
+        assertFalse("the swatch must start hidden in NORMAL mode", swatch.isVisible)
+        assertEquals(
+            "the swatch tooltip must carry the compare.matchColor.tooltip label",
+            KtxViewerBundle.message("compare.matchColor.tooltip"),
+            swatch.toolTipText,
+        )
+        assertEquals(
+            "the swatch accessible name must carry the compare.matchColor label",
+            KtxViewerBundle.message("compare.matchColor"),
+            swatch.accessibleContext.accessibleName,
+        )
+        val subtractControls = topToolbar.components.filterIsInstance<KtxToggleButton>()
+        assertEquals("the top toolbar must hold the subtract toggle", 1, subtractControls.size)
+        assertSame(
+            "the subtract toggle must show the Diff icon",
+            AllIcons.Actions.Diff,
+            subtractControls.single().icon,
+        )
+        assertTrue("the subtract toggle must be visible in NORMAL", subtractControls.single().isVisible)
+        val radios = topToolbar.components.filterIsInstance<KtxRadioButton>()
+        assertEquals("the top toolbar must hold the three stage radios", 3, radios.size)
+        assertTrue("the stage radios must start hidden in NORMAL mode", radios.none { it.isVisible })
+        val toggle = toggles.single { it.icon === AllIcons.Diff.ArrowLeftRight }
         assertEquals(
             "the toggle tooltip must carry the compare.sync.tooltip label",
             KtxViewerBundle.message("compare.sync.tooltip"),
@@ -705,7 +751,9 @@ class KtxCompareTest : BasePlatformTestCase() {
             sideToolbar.layout is KtxToolbarLayout,
         )
 
-        // Every plain button of the side is a flat toolbar button; combos are JComboBox.
+        // Every plain button of the side is a flat toolbar button; combos are JComboBox. The side
+        // toolbar no longer hosts the mode controls (they live in the panel's top toolbar), so
+        // the four zoom buttons are its only buttons.
         val buttons = sideToolbarButtons(leftSide)
         assertTrue("the side must contain toolbar buttons", buttons.isNotEmpty())
         for (button in buttons) {
@@ -714,9 +762,14 @@ class KtxCompareTest : BasePlatformTestCase() {
                 button is KtxToolbarButton,
             )
         }
-        assertEquals("the side toolbar must hold four action buttons", 4, buttons.size)
+        val visibleButtons = buttons.filter { it.isVisible }
+        assertEquals("the side toolbar must show the four zoom buttons in NORMAL", 4, visibleButtons.size)
+        assertTrue(
+            "the side toolbar must not host the mode controls",
+            descendants(leftSide).none { it is KtxRadioButton || it is KtxColorSwatchButton },
+        )
 
-        for (button in buttons) {
+        for (button in visibleButtons) {
             assertTrue("the side button must be icon-only: '${button.text}'", button.text.isEmpty())
             assertFalse("the side button must be flat, not filled", button.isContentAreaFilled)
             assertFalse("the side button must be flat, not bordered", button.isBorderPainted)
@@ -724,6 +777,14 @@ class KtxCompareTest : BasePlatformTestCase() {
             assertTrue(
                 "the side button must be square: $preferred",
                 preferred.width > 0 && preferred.width == preferred.height,
+            )
+            assertTrue(
+                "the side button must stay a usable hit target: $preferred",
+                preferred.width >= JBUI.scale(20),
+            )
+            assertTrue(
+                "the side button must use the compact margin: $preferred",
+                preferred.width <= JBUI.scale(26),
             )
             assertNotNull("the side button must have a tooltip", button.toolTipText)
             assertEquals(
@@ -733,13 +794,58 @@ class KtxCompareTest : BasePlatformTestCase() {
             )
         }
 
-        assertSideIcon(buttons, AllIcons.General.ZoomOut, "toolbar.zoomOut")
-        assertSideIcon(buttons, AllIcons.General.ZoomIn, "toolbar.zoomIn")
-        assertSideIcon(buttons, AllIcons.General.FitContent, "toolbar.fit")
-        assertSideIcon(buttons, AllIcons.General.ActualZoom, "toolbar.actual")
+        assertSideIcon(visibleButtons, AllIcons.General.ZoomOut, "toolbar.zoomOut")
+        assertSideIcon(visibleButtons, AllIcons.General.ZoomIn, "toolbar.zoomIn")
+        assertSideIcon(visibleButtons, AllIcons.General.FitContent, "toolbar.fit")
+        assertSideIcon(visibleButtons, AllIcons.General.ActualZoom, "toolbar.actual")
+
+        // The zoom block sits in the left group after the channel combo, in the order
+        // ZoomIn, zoom label, ZoomOut, Fit, 1:1.
+        val zoomIn = visibleButtons.single { it.icon === AllIcons.General.ZoomIn }
+        val zoomOut = visibleButtons.single { it.icon === AllIcons.General.ZoomOut }
+        val fit = visibleButtons.single { it.icon === AllIcons.General.FitContent }
+        val actualSize = visibleButtons.single { it.icon === AllIcons.General.ActualZoom }
+        val channelCombo = sideToolbar.components.filterIsInstance<JComboBox<*>>().last { it.isVisible }
+        val zoomLabel = sideToolbar.components.filterIsInstance<JBLabel>()
+            .single { it.isVisible && it.text.endsWith("%") }
+        assertEquals(
+            "the side zoom label must use the compact fixed width",
+            JBUI.scale(44),
+            zoomLabel.preferredSize.width,
+        )
+        val longestZoomText = zoomLabel.getFontMetrics(zoomLabel.font).stringWidth("3200%")
+        assertTrue(
+            "the side zoom label must not clip 3200%: " +
+                "label=${zoomLabel.preferredSize.width}, text=$longestZoomText",
+            zoomLabel.preferredSize.width >= longestZoomText + JBUI.scale(2),
+        )
+        assertTrue(
+            "the zoom block must follow the channel combo: ${channelCombo.bounds} vs ${zoomIn.bounds}",
+            channelCombo.bounds.x + channelCombo.bounds.width <= zoomIn.bounds.x,
+        )
+        assertTrue(
+            "ZoomIn must sit left of the zoom label: ${zoomIn.bounds} vs ${zoomLabel.bounds}",
+            zoomIn.bounds.x + zoomIn.bounds.width <= zoomLabel.bounds.x,
+        )
+        assertEquals(
+            "ZoomIn and the zoom label must use the compact toolbar gap",
+            JBUI.scale(2),
+            zoomLabel.bounds.x - (zoomIn.bounds.x + zoomIn.bounds.width),
+        )
+        assertTrue(
+            "ZoomOut must sit right of the zoom label: ${zoomLabel.bounds} vs ${zoomOut.bounds}",
+            zoomLabel.bounds.x + zoomLabel.bounds.width <= zoomOut.bounds.x,
+        )
+        assertTrue(
+            "Fit must follow ZoomOut: ${zoomOut.bounds} vs ${fit.bounds}",
+            zoomOut.bounds.x + zoomOut.bounds.width <= fit.bounds.x,
+        )
+        assertTrue(
+            "1:1 must follow Fit: ${fit.bounds} vs ${actualSize.bounds}",
+            fit.bounds.x + fit.bounds.width <= actualSize.bounds.x,
+        )
 
         // Clicking zoom-in must drive the real canvas zoom, not just flip a flag.
-        val zoomIn = buttons.single { it.icon === AllIcons.General.ZoomIn }
         assertTrue("the zoom-in button must be enabled", zoomIn.isEnabled)
         val before = leftSide.canvas.currentScale
         zoomIn.doClick()
@@ -747,7 +853,7 @@ class KtxCompareTest : BasePlatformTestCase() {
         assertTrue("clicking zoom-in must increase the canvas scale: $before -> $after", after > before)
     }
 
-    fun testSideToolbarWrapsBelowCombosWhenNarrow() {
+    fun testSideToolbarWrapsLeftGroupWhenNarrow() {
         val fixture = openReadyDiff()
         val panel = fixture.panel
         panel.setSize(1400, 800)
@@ -756,44 +862,230 @@ class KtxCompareTest : BasePlatformTestCase() {
         val leftSide = sidePanelsOf(panel).first { it.canvas === panel.leftCanvas() }
         val sideToolbar = leftSide.components.firstOrNull() as? Container
             ?: error("the side panel must start with a toolbar container")
-        val zoomOut = sideToolbarButtons(leftSide).single { it.icon === AllIcons.General.ZoomOut }
-        val mipCombo = descendants(leftSide)
-            .filterIsInstance<JComboBox<*>>()
-            .first { it.isVisible }
+        assertEquals(
+            "the compare left side toolbar must hold its 15 base slots",
+            15,
+            sideToolbar.componentCount,
+        )
+        val visible = sideToolbar.components.filter { it.isVisible }
+        val mipCombo = visible.filterIsInstance<JComboBox<*>>().first()
+
+        // Wide: every control of the left group shares one row.
+        for (component in visible) {
+            assertTrue(
+                "the wide side toolbar must keep every control on one row: " +
+                    "${component.bounds} vs ${mipCombo.bounds}",
+                component.bounds.y < mipCombo.bounds.y + mipCombo.bounds.height &&
+                    mipCombo.bounds.y < component.bounds.y + component.bounds.height,
+            )
+        }
+        val widePreferredHeight = sideToolbar.preferredSize.height
 
         leftSide.setSize(JBUI.scale(420), JBUI.scale(600))
         layoutRecursively(leftSide)
+        val rows = visible.map { it.bounds.y }.distinct()
         assertTrue(
-            "the narrow side toolbar must place the actions below the left group",
-            zoomOut.bounds.y >= mipCombo.bounds.y + mipCombo.bounds.height,
+            "the narrow side toolbar must wrap the left group over several rows: ${visible.map { it.bounds }}",
+            rows.size > 1,
         )
-        assertFalse(
-            "the wrapped action must not overlap the left group: ${zoomOut.bounds} vs ${mipCombo.bounds}",
-            Rectangle(zoomOut.bounds).intersects(Rectangle(mipCombo.bounds)),
-        )
-        // The wrapped row must stay inside the height allocated to the side toolbar. The preferred
-        // height itself is deterministic here: KtxToolbarLayout estimates the width from the
-        // side panel, which has already been resized.
         val narrowPreferredHeight = sideToolbar.preferredSize.height
-        assertTrue(
-            "wrapped zoom-out row must fit inside the side toolbar height: " +
-                "${zoomOut.bounds} vs ${sideToolbar.height}",
-            zoomOut.bounds.y + zoomOut.bounds.height <= sideToolbar.height,
-        )
-
-        leftSide.setSize(JBUI.scale(1400), JBUI.scale(600))
-        layoutRecursively(leftSide)
-        val widePreferredHeight = sideToolbar.preferredSize.height
         assertTrue(
             "the wrapped side toolbar must be taller than the single-row one: " +
                 "$narrowPreferredHeight vs $widePreferredHeight",
             narrowPreferredHeight > widePreferredHeight,
         )
+        assertNoSideOverlaps(visible, "narrow side toolbar")
+        for (component in visible) {
+            assertTrue(
+                "component must stay inside the side toolbar width: ${component.bounds} vs ${sideToolbar.width}",
+                component.bounds.x >= 0 && component.bounds.x + component.bounds.width <= sideToolbar.width,
+            )
+            assertTrue(
+                "component must stay inside the side toolbar height: ${component.bounds} vs ${sideToolbar.height}",
+                component.bounds.y + component.bounds.height <= sideToolbar.height,
+            )
+        }
+    }
+
+    fun testSideToolbarSeamPutsLeadingBeforeMip() {
+        val file = addFile("seam.ktx", TestTextures.rgba8(8, 8, gradient(8, 8)))
+        val leading = JButton("leading")
+        val side = KtxDiffSidePanel(
+            project,
+            file,
+            toolbarLeading = listOf(leading),
+        )
+        tracked += side
+        val sideToolbar = side.components.firstOrNull() as? Container
+            ?: error("the side panel must start with a toolbar container")
         assertTrue(
-            "the wide side toolbar must put the actions on the same row as the left group: " +
-                "${zoomOut.bounds} vs ${mipCombo.bounds}",
-            zoomOut.bounds.y < mipCombo.bounds.y + mipCombo.bounds.height &&
-                mipCombo.bounds.y < zoomOut.bounds.y + zoomOut.bounds.height,
+            "the side toolbar must use KtxToolbarLayout, found ${sideToolbar.layout}",
+            sideToolbar.layout is KtxToolbarLayout,
+        )
+        assertEquals(
+            "15 base slots plus the leading component must be added",
+            16,
+            sideToolbar.componentCount,
+        )
+        assertSame(
+            "the leading component must be the first toolbar component",
+            leading,
+            sideToolbar.components.first(),
+        )
+
+        side.setSize(JBUI.scale(1400), JBUI.scale(600))
+        layoutRecursively(side)
+        val mipLabel = sideToolbar.components.filterIsInstance<JBLabel>()
+            .first { it.isVisible && it.text == KtxViewerBundle.message("toolbar.mip") }
+        assertTrue(
+            "the leading component must sit before the mip label: ${leading.bounds} vs ${mipLabel.bounds}",
+            leading.bounds.x + leading.bounds.width <= mipLabel.bounds.x,
+        )
+        assertEquals(
+            "the leading component must start at the left inset of the side toolbar",
+            sideToolbar.insets.left,
+            leading.bounds.x,
+        )
+        val zoomLabel = sideToolbar.components.filterIsInstance<JBLabel>()
+            .single { it.isVisible && it.text.endsWith("%") }
+        assertTrue(
+            "the leading component must precede the zoom block: ${leading.bounds} vs ${zoomLabel.bounds}",
+            leading.bounds.x + leading.bounds.width <= zoomLabel.bounds.x,
+        )
+        assertTrue(
+            "the leading component and the zoom block must share the single row: " +
+                "${leading.bounds} vs ${zoomLabel.bounds}",
+            leading.bounds.y < zoomLabel.bounds.y + zoomLabel.bounds.height &&
+                zoomLabel.bounds.y < leading.bounds.y + leading.bounds.height,
+        )
+        assertNoSideOverlaps(sideToolbar.components.filter { it.isVisible }.toList(), "seam side toolbar")
+    }
+
+    fun testDiffToolbarControlsLiveInTopToolbarAndPinEdges() {
+        val fixture = openReadyDiff()
+        val panel = fixture.panel
+        panel.setSize(1400, 800)
+        layoutRecursively(panel)
+        spinEventQueue(5)
+
+        val topToolbar = topToolbarOf(panel)
+            ?: error("the compare panel must have a top toolbar holding the mode controls")
+        val rightToolbar = sideToolbarOf(rightSideOf(panel))
+        val sync = panel.syncToggle()
+        val subtract = panel.subtractToggle()
+        val swatch = panel.swatchButton()
+        val thresholdSlider = panel.thresholdSlider()
+        val thresholdLabel = panel.thresholdValueLabel()
+        val radios = SubtractStage.entries.map { panel.stageRadioButton(it) }
+        val modeControls = listOf<Component>(
+            subtract,
+            radios[0],
+            radios[1],
+            radios[2],
+            thresholdSlider,
+            thresholdLabel,
+            swatch,
+        )
+
+        assertTrue(
+            "the sync toggle must live in the right side toolbar",
+            descendants(rightToolbar).any { it === sync },
+        )
+        assertTrue("the sync toggle must be visible in NORMAL", sync.isVisible)
+        assertEquals(
+            "the sync toggle must be the first component of the right side toolbar's left group",
+            sync,
+            rightToolbar.components.first(),
+        )
+        assertEquals(
+            "the sync toggle must start at the left edge of the right side toolbar",
+            rightToolbar.insets.left,
+            sync.bounds.x,
+        )
+        assertTrue(
+            "the sync toggle must not be pinned to the right edge in NORMAL",
+            sync.bounds.x + sync.bounds.width < rightToolbar.width - rightToolbar.insets.right,
+        )
+        assertTrue(
+            "the subtract controls must live in the top toolbar",
+            modeControls.all { control -> descendants(topToolbar).any { it === control } },
+        )
+        assertEquals(
+            "the top toolbar's left group must list the seven mode controls in reading order",
+            modeControls,
+            topToolbar.components.take(7).toList(),
+        )
+        val topComponents = topToolbar.components.toList()
+        for (control in modeControls) {
+            val index = topComponents.indexOf(control)
+            assertTrue(
+                "the subtract control ${control.javaClass.simpleName} must sit in the left group (index $index)",
+                index in 0 until 7,
+            )
+        }
+        val firstVisible = topComponents.first { it.isVisible }
+        assertEquals(
+            "the left group must start at the left inset of the top toolbar",
+            topToolbar.insets.left,
+            firstVisible.bounds.x,
+        )
+        assertTrue(
+            "the subtract toggle must not be pinned to the right edge in NORMAL",
+            subtract.bounds.x + subtract.bounds.width < topToolbar.width - topToolbar.insets.right,
+        )
+        assertFalse("the swatch must be hidden in NORMAL", swatch.isVisible)
+        assertFalse("the threshold slider must be hidden in NORMAL", thresholdSlider.isVisible)
+        assertFalse("the threshold label must be hidden in NORMAL", thresholdLabel.isVisible)
+        assertTrue("the stage radios must be hidden in NORMAL", radios.none { it.isVisible })
+
+        // The side toolbar hosts the sync toggle: without revalidating it on the visibility change
+        // the layout stays stale (an empty leading slot) until an unrelated revalidate. The spy
+        // pins that revalidate call; the explicit layout below only checks the resulting geometry.
+        val subtractRevalidated = captureRevalidations(panel) {
+            panel.setDiffMode(DiffViewMode.SUBTRACT)
+        }
+        assertTrue(
+            "entering SUBTRACT must revalidate the right side toolbar that hosts the sync toggle",
+            subtractRevalidated.any { it === rightToolbar },
+        )
+        layoutRecursively(panel)
+        spinEventQueue(5)
+        assertFalse("SUBTRACT must hide the sync toggle", sync.isVisible)
+        assertTrue(
+            "SUBTRACT must show the mode controls in the top toolbar",
+            modeControls.all { it.isVisible },
+        )
+        assertEquals(
+            "the top toolbar must keep only the back button as its right-pinned action in SUBTRACT",
+            1,
+            topToolbar.components.count { it is JButton && it.icon === AllIcons.Actions.Back },
+        )
+        val mipLabel = rightToolbar.components.filterIsInstance<JBLabel>()
+            .first { it.text == KtxViewerBundle.message("toolbar.mip") }
+        assertEquals(
+            "the hidden sync toggle must leave no empty slot: the mip label starts the left group",
+            rightToolbar.insets.left,
+            mipLabel.bounds.x,
+        )
+
+        val normalRevalidated = captureRevalidations(panel) {
+            panel.setDiffMode(DiffViewMode.NORMAL)
+        }
+        assertTrue(
+            "returning to NORMAL must revalidate the right side toolbar that hosts the sync toggle",
+            normalRevalidated.any { it === rightToolbar },
+        )
+        layoutRecursively(panel)
+        spinEventQueue(5)
+        assertTrue("returning to NORMAL must show the sync toggle", sync.isVisible)
+        assertEquals(
+            "the sync toggle must start at the left edge of the right side toolbar again",
+            rightToolbar.insets.left,
+            sync.bounds.x,
+        )
+        assertTrue(
+            "the mip label must follow the visible sync toggle: ${sync.bounds} vs ${mipLabel.bounds}",
+            sync.bounds.x + sync.bounds.width <= mipLabel.bounds.x,
         )
     }
 
@@ -943,6 +1235,31 @@ class KtxCompareTest : BasePlatformTestCase() {
         }
     }
 
+    /**
+     * Runs [action] and returns the components passed to [RepaintManager.addInvalidComponent],
+     * i.e. those explicitly revalidated through [JComponent.revalidate]. Headless components have
+     * no peer, so `isValid` never flips and the revalidate call leaves no other trace; the spy
+     * delegates to the original manager.
+     */
+    private fun captureRevalidations(panel: KtxDiffPanel, action: () -> Unit): List<JComponent> {
+        val revalidated = Collections.synchronizedList(mutableListOf<JComponent>())
+        val original = RepaintManager.currentManager(panel)
+        val spy = object : RepaintManager() {
+            override fun addInvalidComponent(invalidComponent: JComponent) {
+                revalidated.add(invalidComponent)
+                original.addInvalidComponent(invalidComponent)
+            }
+        }
+        RepaintManager.setCurrentManager(spy)
+        try {
+            action()
+            spinEventQueue(5)
+        } finally {
+            RepaintManager.setCurrentManager(original)
+        }
+        return synchronized(revalidated) { revalidated.toList() }
+    }
+
     /** The component itself plus every descendant, depth first. */
     private fun descendants(root: Component): Sequence<Component> = sequence {
         yield(root)
@@ -992,6 +1309,19 @@ class KtxCompareTest : BasePlatformTestCase() {
         return false
     }
 
+    private fun assertNoSideOverlaps(components: List<Component>, label: String) {
+        for (i in components.indices) {
+            for (j in i + 1 until components.size) {
+                val a = components[i].bounds
+                val b = components[j].bounds
+                assertFalse(
+                    "$label: components $i ($a) and $j ($b) overlap",
+                    Rectangle(a).intersects(Rectangle(b)),
+                )
+            }
+        }
+    }
+
     /** The unique combo box of a side matching [matches] (mip / channel are told apart by item type). */
     private fun comboOf(side: KtxDiffSidePanel, matches: (JComboBox<*>) -> Boolean): JComboBox<*> =
         descendants(side)
@@ -1000,19 +1330,16 @@ class KtxCompareTest : BasePlatformTestCase() {
             .single { matches(it) }
 
     /**
-     * The diff toolbar controls, found structurally: the diff panel's first child is its NORTH
-     * toolbar holding exactly one [KtxToggleButton] (sync) and one [KtxToolbarButton] (Single
-     * view). Both are icon-only: the caption lives in the tooltip and accessible name.
+     * The diff toolbar controls, found structurally: the sync toggle leads the right side's
+     * toolbar and the Single view button is the right-pinned action of the diff panel's top
+     * toolbar; both are picked by their icon. Both are icon-only: the caption lives in the
+     * tooltip and accessible name.
      */
     private fun diffToolbarControls(diff: KtxDiffPanel): Pair<JToggleButton, JButton> {
-        val toolbar = diff.components.firstOrNull() as? Container
-            ?: error("the diff panel must start with a toolbar container")
-        val toggles = toolbar.components.filterIsInstance<KtxToggleButton>()
-        val buttons = toolbar.components.filterIsInstance<KtxToolbarButton>()
-        assertEquals("the diff toolbar must hold exactly one sync toggle", 1, toggles.size)
-        assertEquals("the diff toolbar must hold exactly one Single view button", 1, buttons.size)
+        val rightToolbar = sideToolbarOf(rightSideOf(diff))
+        val toggles = rightToolbar.components.filterIsInstance<KtxToggleButton>()
+        assertEquals("the right side toolbar must hold the sync toggle", 1, toggles.size)
         val toggle = toggles.single()
-        val back = buttons.single()
         assertEquals(
             "the toggle tooltip must carry the compare.sync.tooltip label",
             KtxViewerBundle.message("compare.sync.tooltip"),
@@ -1029,6 +1356,12 @@ class KtxCompareTest : BasePlatformTestCase() {
             AllIcons.Diff.ArrowLeftRight,
             toggle.icon,
         )
+        val top = topToolbarOf(diff)
+            ?: error("the diff panel must have a top toolbar holding the Single view button")
+        val buttons = top.components.filterIsInstance<KtxToolbarButton>()
+            .filter { it.icon === AllIcons.Actions.Back }
+        assertEquals("the top toolbar must hold only the Single view button", 1, buttons.size)
+        val back = buttons.single()
         assertEquals(
             "the Single view button tooltip must carry the compare.back label",
             KtxViewerBundle.message("compare.back"),
@@ -1047,6 +1380,16 @@ class KtxCompareTest : BasePlatformTestCase() {
         )
         return toggle to back
     }
+
+    private fun sideToolbarOf(side: KtxDiffSidePanel): Container =
+        side.components.firstOrNull() as? Container
+            ?: error("the side panel must start with a toolbar container")
+
+    private fun topToolbarOf(diff: KtxDiffPanel): Container? =
+        (diff.components.firstOrNull() as? Container)?.takeIf { it.layout is KtxToolbarLayout }
+
+    private fun rightSideOf(diff: KtxDiffPanel): KtxDiffSidePanel =
+        sidePanelsOf(diff).first { it.canvas === diff.rightCanvas() }
 
     /** The colours of the texel neighbourhood around (cx, cy), bounds-clamped. */
     private fun neighborhoodColors(pixels: IntArray, width: Int, height: Int, cx: Int, cy: Int): Set<Int> {

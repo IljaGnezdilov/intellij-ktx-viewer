@@ -5,6 +5,7 @@ import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.testFramework.PlatformTestUtil
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
+import com.intellij.ui.components.JBLabel
 import com.intellij.util.ui.JBUI
 import org.cprime.ktxviewer.KtxViewerBundle
 import org.cprime.ktxviewer.TestTextures
@@ -20,7 +21,8 @@ import javax.swing.JComboBox
 
 /**
  * The editor toolbar built on [KtxToolbarLayout]: flat square icon buttons with the shared icons and
- * tooltips, labeled error-card buttons, and the wrap of the actions below the left group.
+ * tooltips, labeled error-card buttons, the zoom block in the left group and the wrap of the left
+ * group and the actions on a narrow toolbar.
  */
 class KtxToolbarTest : BasePlatformTestCase() {
 
@@ -104,54 +106,203 @@ class KtxToolbarTest : BasePlatformTestCase() {
         }
     }
 
-    fun testNarrowToolbarWrapsActionsBelowLeftGroup() {
+    fun testToolbarPlacesZoomBlockInLeftGroupAndPinsActionsRight() {
         val editor = openEditor()
         try {
             val panel = editor.component as KtxEditorPanel
             val toolbar = panel.components.firstOrNull() as? Container
                 ?: error("the editor must start with a toolbar container")
-            val mipCombo = toolbar.components.filterIsInstance<JComboBox<*>>().first()
-            val zoomOut = toolbar.components.filterIsInstance<JButton>()
-                .single { it.icon === AllIcons.General.ZoomOut }
+            panel.setSize(JBUI.scale(1400), JBUI.scale(600))
+            layoutRecursively(panel)
+
+            val buttons = toolbar.components.filterIsInstance<JButton>()
+            val zoomIn = buttons.single { it.icon === AllIcons.General.ZoomIn }
+            val zoomOut = buttons.single { it.icon === AllIcons.General.ZoomOut }
+            val fit = buttons.single { it.icon === AllIcons.General.FitContent }
+            val actualSize = buttons.single { it.icon === AllIcons.General.ActualZoom }
+            val export = buttons.single { it.icon === AllIcons.General.Export }
+            val reload = buttons.single { it.icon === AllIcons.Actions.Refresh }
+            val zoomLabel = toolbar.components.filterIsInstance<JBLabel>()
+                .single { it.isVisible && it.text.endsWith("%") }
+
+            assertTrue(
+                "ZoomIn must sit left of the zoom label: ${zoomIn.bounds} vs ${zoomLabel.bounds}",
+                zoomIn.bounds.x + zoomIn.bounds.width <= zoomLabel.bounds.x,
+            )
+            assertTrue(
+                "ZoomOut must sit right of the zoom label: ${zoomLabel.bounds} vs ${zoomOut.bounds}",
+                zoomLabel.bounds.x + zoomLabel.bounds.width <= zoomOut.bounds.x,
+            )
+            assertTrue(
+                "Fit must follow ZoomOut: ${zoomOut.bounds} vs ${fit.bounds}",
+                zoomOut.bounds.x + zoomOut.bounds.width <= fit.bounds.x,
+            )
+            assertTrue(
+                "1:1 must follow Fit: ${fit.bounds} vs ${actualSize.bounds}",
+                fit.bounds.x + fit.bounds.width <= actualSize.bounds.x,
+            )
+            assertTrue(
+                "the whole zoom block must sit left of the Export action: " +
+                    "${actualSize.bounds} vs ${export.bounds}",
+                actualSize.bounds.x + actualSize.bounds.width < export.bounds.x,
+            )
+            assertTrue(
+                "Export must sit left of Reload: ${export.bounds} vs ${reload.bounds}",
+                export.bounds.x + export.bounds.width <= reload.bounds.x,
+            )
+            assertEquals(
+                "the Reload action must end at the right edge of the toolbar",
+                toolbar.width - toolbar.insets.right,
+                reload.bounds.x + reload.bounds.width,
+            )
+            assertNoOverlaps(toolbar.components.filter { it.isVisible }.toList(), "wide editor toolbar")
+        } finally {
+            editor.dispose()
+        }
+    }
+
+    fun testToolbarUsesCompactDensityAndZoomLabelFitsLongestCaption() {
+        val editor = openEditor()
+        try {
+            val panel = editor.component as KtxEditorPanel
+            val toolbar = panel.components.firstOrNull() as? Container
+                ?: error("the editor must start with a toolbar container")
+            panel.setSize(JBUI.scale(1400), JBUI.scale(600))
+            layoutRecursively(panel)
+
+            val buttons = toolbar.components.filterIsInstance<JButton>()
+            val zoomIn = buttons.single { it.icon === AllIcons.General.ZoomIn }
+            val zoomOut = buttons.single { it.icon === AllIcons.General.ZoomOut }
+            val fit = buttons.single { it.icon === AllIcons.General.FitContent }
+            val actualSize = buttons.single { it.icon === AllIcons.General.ActualZoom }
+            val zoomLabel = toolbar.components.filterIsInstance<JBLabel>()
+                .single { it.isVisible && it.text.endsWith("%") }
+
+            // Acceptance feedback: tighter toolbar density, with a hit target that stays usable.
+            for (button in listOf(zoomIn, zoomOut, fit, actualSize)) {
+                val preferred = button.preferredSize
+                assertTrue(
+                    "the toolbar button must stay a usable hit target: $preferred",
+                    preferred.width >= JBUI.scale(20),
+                )
+                assertTrue(
+                    "the toolbar button must use the compact margin: $preferred",
+                    preferred.width <= JBUI.scale(26),
+                )
+            }
+            assertEquals(
+                "the zoom label must use the compact fixed width",
+                JBUI.scale(44),
+                zoomLabel.preferredSize.width,
+            )
+            val longestText = zoomLabel.getFontMetrics(zoomLabel.font).stringWidth("3200%")
+            assertTrue(
+                "the zoom label must not clip 3200%: label=${zoomLabel.preferredSize.width}, text=$longestText",
+                zoomLabel.preferredSize.width >= longestText + JBUI.scale(2),
+            )
+            zoomLabel.text = "3200%"
+            assertEquals(
+                "changing the zoom text must keep the fixed label width",
+                JBUI.scale(44),
+                zoomLabel.preferredSize.width,
+            )
+            zoomLabel.text = "100%"
+
+            val gap = JBUI.scale(2)
+            assertEquals(
+                "ZoomIn and the zoom label must use the compact toolbar gap",
+                gap,
+                zoomLabel.bounds.x - (zoomIn.bounds.x + zoomIn.bounds.width),
+            )
+            assertEquals(
+                "the zoom label and ZoomOut must use the compact toolbar gap",
+                gap,
+                zoomOut.bounds.x - (zoomLabel.bounds.x + zoomLabel.bounds.width),
+            )
+            assertEquals(
+                "ZoomOut and Fit must use the compact toolbar gap",
+                gap,
+                fit.bounds.x - (zoomOut.bounds.x + zoomOut.bounds.width),
+            )
+            assertEquals(
+                "Fit and 1:1 must use the compact toolbar gap",
+                gap,
+                actualSize.bounds.x - (fit.bounds.x + fit.bounds.width),
+            )
+        } finally {
+            editor.dispose()
+        }
+    }
+
+    fun testNarrowToolbarWrapsLeftGroupAndActionsBelow() {
+        val editor = openEditor()
+        try {
+            val panel = editor.component as KtxEditorPanel
+            val toolbar = panel.components.firstOrNull() as? Container
+                ?: error("the editor must start with a toolbar container")
+            assertEquals(
+                "the editor toolbar must hold 15 left slots and two right-pinned actions",
+                17,
+                toolbar.componentCount,
+            )
+            val leftGroup = toolbar.components.take(15).filter { it.isVisible }
+            val actions = toolbar.components.drop(15)
+            assertEquals("the editor toolbar must keep Export and Reload as actions", 2, actions.size)
+            assertSame(actions[0], actions.single { it is JButton && (it as JButton).icon === AllIcons.General.Export })
+            assertSame(actions[1], actions.single { it is JButton && (it as JButton).icon === AllIcons.Actions.Refresh })
 
             panel.setSize(JBUI.scale(420), JBUI.scale(600))
             layoutRecursively(panel)
+
+            val rows = leftGroup.map { it.bounds.y }.distinct()
             assertTrue(
-                "the narrow toolbar must place the actions below the left group",
-                zoomOut.bounds.y >= mipCombo.bounds.y + mipCombo.bounds.height,
+                "the narrow toolbar must wrap the left group over several rows: ${leftGroup.map { it.bounds }}",
+                rows.size > 1,
             )
-            assertFalse(
-                "the wrapped action must not overlap the left group: ${zoomOut.bounds} vs ${mipCombo.bounds}",
-                Rectangle(zoomOut.bounds).intersects(Rectangle(mipCombo.bounds)),
+            val leftBottom = leftGroup.maxOf { it.bounds.y + it.bounds.height }
+            val actionsTop = actions.minOf { it.bounds.y }
+            assertTrue(
+                "the actions must sit below every row of the left group: " +
+                    "actions start at y=$actionsTop, left group ends at y=$leftBottom",
+                actionsTop > leftBottom,
             )
-            // The wrapped row must stay inside the height allocated to the toolbar. The preferred
-            // height itself is deterministic here: KtxToolbarLayout estimates the width from the
-            // parent panel, which has already been resized.
+            val visible = toolbar.components.filter { it.isVisible }
+            assertNoOverlaps(visible, "narrow editor toolbar")
+            for (component in visible) {
+                assertTrue(
+                    "component must stay inside the toolbar width: ${component.bounds} vs ${toolbar.width}",
+                    component.bounds.x >= 0 && component.bounds.x + component.bounds.width <= toolbar.width,
+                )
+                assertTrue(
+                    "component must stay inside the toolbar height: ${component.bounds} vs ${toolbar.height}",
+                    component.bounds.y + component.bounds.height <= toolbar.height,
+                )
+            }
             val narrowPreferredHeight = toolbar.preferredSize.height
-            assertTrue(
-                "wrapped zoom-out row must fit inside the toolbar height: ${zoomOut.bounds} vs ${toolbar.height}",
-                zoomOut.bounds.y + zoomOut.bounds.height <= toolbar.height,
-            )
 
             panel.setSize(JBUI.scale(1400), JBUI.scale(600))
             layoutRecursively(panel)
             val widePreferredHeight = toolbar.preferredSize.height
             assertTrue(
-                "the wrapped toolbar must be taller than the single-row one: $narrowPreferredHeight vs $widePreferredHeight",
+                "the wrapped toolbar must be taller than the single-row one: " +
+                    "$narrowPreferredHeight vs $widePreferredHeight",
                 narrowPreferredHeight > widePreferredHeight,
-            )
-            assertTrue(
-                "the wide toolbar must put the actions on the same row as the left group: " +
-                    "${zoomOut.bounds} vs ${mipCombo.bounds}",
-                zoomOut.bounds.y < mipCombo.bounds.y + mipCombo.bounds.height &&
-                    mipCombo.bounds.y < zoomOut.bounds.y + zoomOut.bounds.height,
-            )
-            assertTrue(
-                "the wide toolbar must place the actions to the right of the left group",
-                zoomOut.bounds.x >= mipCombo.bounds.x + mipCombo.bounds.width,
             )
         } finally {
             editor.dispose()
+        }
+    }
+
+    private fun assertNoOverlaps(components: List<Component>, label: String) {
+        for (i in components.indices) {
+            for (j in i + 1 until components.size) {
+                val a = components[i].bounds
+                val b = components[j].bounds
+                assertFalse(
+                    "$label: components $i ($a) and $j ($b) overlap",
+                    Rectangle(a).intersects(Rectangle(b)),
+                )
+            }
         }
     }
 

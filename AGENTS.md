@@ -85,17 +85,34 @@ decode/  TextureDecoder  dispatch + parallel strip decoding (one decoder instanc
          AstcCommon      BISE tables, partition patterns, interpolation
          AstcSequenceTables  generated trits/quints tables
          UncompressedDecoder, DecodedImage
-ui/      ImageCanvas     zoom/pan/checkerboard/pixel hover/offscreen renderable
+ui/      ImageCanvas     zoom/pan/checkerboard/pixel hover/offscreen renderable;
+                         silent fit (`fitSilently`) for state changes
          ChannelRender    RGB/R/G/B/A views
          KtxInfoPanel     metadata panel
          KtxToolbarButton flat button (port of XlsToolbarButton): self-painted hover/pressed
                           tints, square icon mode, disabled-icon sync
          KtxToggleButton  flat square icon toggle (port of XlsToggleButton; compare "Sync
                           views"): normal/selected icon slots, self-painted pressed state
+         KtxRadioButton   flat square icon radio on a JToggleButton base (same technique as
+                          KtxToggleButton): exclusive through KtxRadioGroup (in the same file,
+                          no ButtonGroup), self-painted selected/pressed/hover state; toggle
+                          semantics (a click on the active radio deselects it, the panel
+                          restores the stage radio); RADIO_BUTTON accessible role reported by
+                          getAccessibleContext
+         KtxColorSwatchButton flat square icon-only colour swatch button: rebuilds its icon
+                          over a transparency checkerboard when the colour changes
+         KtxMatchColorPopup internal match-colour popup: header row (title + close button
+                          calling onClose), four 0..255 R/G/B/A sliders with value labels and
+                          a colour preview over a checkerboard; every slider change calls
+                          onChange with the full ARGB value; shown below the swatch via
+                          show(RelativePoint)
          KtxToolbarLayout toolbar LayoutManager (port of XlsHeaderLayout): left group plus
-                          actions pinned right, actions wrap below when the width is tight
-         KtxToolbar       toolbar factory: iconButton / labeledButton / toggle (icon, tooltip,
-                          accessible name, margin, listener)
+                          actions pinned right; the left group also wraps when narrow and the
+                          actions wrap below all of its rows (single-row fast path unchanged);
+                          default hgap is JBUI.scale(2), groupGap JBUI.scale(12), vgap
+                          JBUI.scale(4)
+         KtxToolbar       toolbar factory: iconButton / labeledButton / toggle / radio / slider /
+                          colorSwatch (icon, tooltip, accessible name, margin, listener)
          UvViewSync       UvView/UvViewMath (UV <-> transform); UvViewSync (two-canvas sync,
                           re-entrancy guard)
 editor/  KtxFileEditorProvider / KtxFileEditor / KtxEditorPanel / KtxEditorState
@@ -108,9 +125,45 @@ editor/  KtxFileEditorProvider / KtxFileEditor / KtxEditorPanel / KtxEditorState
          KtxDiffVirtualFile / KtxDiffFileType
                           synthetic LightVirtualFile + VirtualFileWithoutContent and the
                           unregistered binary/read-only "KTX Comparison" type
+         KtxOverlay       DiffViewMode (NORMAL/SUBTRACT), SubtractStage (BEFORE/COMPARE/
+                          AFTER), OverlayMath (MAX_THRESHOLD_PERCENT = 10, threshold,
+                          max-channel delta, SrcOver, nearest-neighbour), OverlaySource
+                          (per-texel delta mask + render)
          KtxDiffPanel     comparison tab content: two sides in a JBSplitter, Sync views
-                          toggle, UvViewSync wiring, captureState/restoreState
-         KtxDiffSidePanel one side: own combos/canvas/decode/LRU 128 MiB, own error card
+                          toggle, UvViewSync wiring, captureState/restoreState; two modes
+                          NORMAL/SUBTRACT; the panel owns every subtract control and hosts all
+                          seven in its always-present top toolbar
+                          (KtxToolbarLayout(leftCount = 7)): subtractToggle, the stage radio
+                          group (Left | Overlay | Right, KtxRadioGroup of KtxRadioButton),
+                          threshold slider (0..10 %) + value label and match colour swatch; the
+                          Single view button (compare.back / onExit) is the right-pinned
+                          action and exists only when showBackButton = true, so the VCS diff
+                          (KtxDiffTool, showBackButton = false) still gets the top toolbar
+                          with the mode controls and no back button. syncToggle is passed to
+                          the right side as toolbarLeading (the first control of its left
+                          group) and is hidden in SUBTRACT; in NORMAL only subtractToggle and
+                          syncToggle are visible, everything else only in SUBTRACT. SUBTRACT
+                          hides one side of the JBSplitter via isVisible and shows one
+                          viewport. View continuity: silent fit on NORMAL <-> SUBTRACT
+                          (fitOnModeChange: immediate fit + one-shot resize correction,
+                          cancelModeFitListener), one-shot sync on stage transitions
+                          (applyViewAfterLayout: source then target); match colour edited in
+                          KtxMatchColorPopup through the openColorChooser seam, live
+                          setMatchColor(argb) with alpha
+         KtxDiffSidePanel one side: own combos/canvas/decode/LRU 128 MiB, own error card;
+                          toolbar is KtxToolbarLayout(leftCount = 15 + toolbarLeading.size)
+                          with the zoom block (ZoomIn, zoom label, ZoomOut, Fit, 1:1) in the
+                          left group; the constructor seam toolbarLeading (default empty) is
+                          placed at the start of the left group, ahead of the mip block (the
+                          right comparison side passes the sync toggle, leftCount = 16; the
+                          left side keeps 15); revalidateLeadingToolbar() re-lays out the side
+                          toolbar after the panel's mode update changes the visibility of a
+                          leading control (the sync toggle), so the left group closes the gap
+                          instead of keeping an empty slot; it is the only side-toolbar
+                          revalidation entry point; there are no right-pinned actions and no
+                          subtract controls in a side toolbar;
+                          setDisplayOverride/clearDisplayOverride swap the canvas pixels
+                          without touching current, cache or combos
          KtxCompareFilesAction / KtxCompareActionInstaller
                           replaces CompareTwoFiles (Ctrl+D) via ActionManager.replaceAction
                           and opens a comparison tab for exactly two KTX files in the
@@ -118,7 +171,8 @@ editor/  KtxFileEditorProvider / KtxFileEditor / KtxEditorPanel / KtxEditorState
          KtxDiffTool / KtxDiffViewer
                           EP com.intellij.diff.DiffTool (Git Log/Local Changes diffs);
                           FrameDiffTool + SuppressiveDiffTool(BinaryDiffTool); sides come from
-                          FileContent.getFile(); embeds KtxDiffPanel(showBackButton = false)
+                          FileContent.getFile(); embeds KtxDiffPanel(showBackButton = false):
+                          top toolbar with the mode controls, no Single view button
          KtxErrorText     shared describeError
 KtxViewerBundle (messages + _ru bundle)
 ```
@@ -188,29 +242,74 @@ it), and leave `plugin.xml` alone.
   by an independent decoder. `AstcDecoder.diagnostics` fills `lastBlockDescription` per block.
 - Comparison tests: `KtxCompareTest` (comparison tab: state round trip, sync default and
   restore, Single view closing the tab and opening the left texture, broken side error card,
-  panel without the back button keeping sync and hiding Single view, offscreen render to
-  `build/reports/render/compare.png`), `KtxCompareFilesActionTest` (two-KTX interception,
-  anchor/lead order, delegation to the original action), `KtxDiffEditorStateTest` (editor
-  state transfer/cache, canBeMergedWith, pending scale; no provider XML).
-  `KtxCompareTest.diffToolbarControls` finds the diff toolbar controls as `KtxToggleButton` /
-  `KtxToolbarButton` and checks tooltip, accessible name, empty `text` and icon — not `text`.
+  panel without the back button keeping sync and the top toolbar with only the seven mode
+  controls and no exit button, toolbars: sync toggle as the first control of the right side
+  toolbar leading the mip block (not right-pinned), the seven mode controls in the
+  always-present top toolbar in reading order, top toolbar holding the Back button pinned
+  right and keeping it in SUBTRACT, side-toolbar seam test (`toolbarLeading` placed ahead of
+  the mip block and sharing one row with the zoom block), narrow side toolbar wrapping the
+  15-slot left group, offscreen render to `build/reports/render/compare.png`),
+  `KtxCompareFilesActionTest` (two-KTX interception, anchor/lead order, delegation to the
+  original action), `KtxDiffEditorStateTest` (editor state transfer/cache, canBeMergedWith,
+  pending scale; no provider XML), `KtxSubtractCompareTest` (subtract mode/stages: stage radio
+  group (flat icon-only radios, exclusive through KtxRadioGroup, click on the active radio is
+  a no-op, click-driven stage changes with sync on/off), mode controls staying in the top
+  toolbar on the AFTER stage while the left side is hidden (regression test for the controls
+  disappearing in SUBTRACT: all seven controls visible with non-zero bounds, not inside the
+  hidden left side, subtract toggle still leaves SUBTRACT), top toolbar holding the seven
+  mode controls and the Back button (8 components), narrow top toolbar wrapping the mode
+  controls and Back, overlay resampling/threshold/colour, threshold slider 0..10 % (10 %
+  covers deltas up to 26 only), swatch seam with live preview, fit on mode entry for both
+  sync states and on return to NORMAL for both sides with live sync still working after
+  return, late-splitter-expansion race tests for the entry and the return fit (event queue
+  drained before layout; failed on a fit computed on the old bounds), one-shot sync on stage
+  transitions, re-entry after a remembered AFTER stage keeping the entry fit (the stage reset
+  arms no stage sync), broken-side fallbacks, coalescing, dispose, offscreen renders
+  `build/reports/render/compare-subtract*.png`),
+  `KtxOverlayTest` (JUnit 5 overlay math: threshold scaling, max-channel delta, SrcOver,
+  nearest-neighbour).
+  `KtxCompareTest.diffToolbarControls` reads the sync toggle from the right side toolbar and
+  the Back button from the top toolbar (helpers `topToolbarOf`/`sideToolbarOf`), and checks
+  tooltip, accessible name, empty `text` and icon — not `text`;
+  `testDiffToolbarControlsLiveInTopToolbarAndPinEdges` pins the mode controls in the top
+  toolbar, the sync toggle as the first control of the right side toolbar and that the edges
+  stay pinned.
 - Toolbar tests: `KtxToolbarLayoutTest` (JUnit 5 geometry: one row with right-pinned actions,
-  actions wrapping below the left group, multi-row wrap, preferred height growing as the width
-  drops, no overlaps, hidden left-group components skipped), `KtxToolbarButtonTest` (flat flags,
-  square and text preferred sizes, disabled icon, click action, hover/pressed/idle/disabled
-  paints), `KtxToggleButtonTest` (icon slots and disabled variants, square size, flat flags,
-  painted selected state, click-driven toggle), `KtxToolbarTest` (editor toolbar built on
-  `KtxToolbarLayout`; every toolbar button is a flat square icon-only `KtxToolbarButton` whose
-  tooltip doubles as the accessible name and matches the expected `AllIcons` icon; error-card
-  buttons keep visible captions with leading icons; the narrow toolbar wraps actions below the
-  left group).
+  left group wrapping at the left edge, actions sitting below every row of the wrapped left
+  group, multi-row wrap, preferred height growing as the width drops or the left group wraps,
+  no overlaps at any width, hidden left-group components skipped), `KtxToolbarButtonTest` (flat
+  flags, square and text preferred sizes, disabled icon, click action, hover/pressed/idle/
+  disabled paints), `KtxToggleButtonTest` (icon slots and disabled variants, square size, flat
+  flags, painted selected state, click-driven toggle), `KtxRadioButtonTest` (flat flags and
+  the RADIO_BUTTON accessible role kept on the toggle base, icon slots and disabled variants,
+  default selected icon, square size, painted selected state, `KtxRadioGroup` exclusivity for
+  clicks and programmatic selection, click selects and fires the action; the no-op contract
+  for a click on the active radio is a panel-level contract covered by
+  `KtxSubtractCompareTest`, toolbar factory wiring tooltip/accessible name/icon),
+  `KtxMatchColorPopupTest` (initial values with no callback on construction, channel sliders
+  drive ARGB and labels, channel messages, close button icon/tooltip/accessible name calling
+  `onClose` once on click and never on construction, title label text, preview over the
+  checkerboard follows the sliders), `KtxColorSwatchButtonTest` (flat square icon-only swatch,
+  tooltip as accessible name, icon rebuild on colour change, click action, slider factory),
+  `KtxToolbarTest` (editor toolbar built on `KtxToolbarLayout` with the zoom block in the
+  left group (`+` before `−`) and Export/Reload pinned right; every toolbar button is a flat
+  square icon-only `KtxToolbarButton` whose tooltip doubles as the accessible name and
+  matches the expected `AllIcons` icon; compact density: button margin `JBUI.insets(2)`
+  (30→26 px, a hit target of at least 20 px), default toolbar gap of 2 px, fixed 44 px zoom
+  label that fits `3200%` and keeps its width when the text changes; error-card buttons keep
+  visible captions with leading icons; the narrow toolbar wraps the left group and puts
+  actions below it).
 - Diff tool tests: `KtxDiffToolTest` (canShow matrix for local and revision pairs against
   mixed, empty and DocumentContent sides, three-content and no-project requests;
   BinaryDiffTool suppression in any tool order; pixel-exact decode of revision contents;
-  hidden Single view button and default Sync views; dispose safety; EP registration and order
-  before BinaryDiffTool; offscreen render to `build/reports/render/diff-tool.png`).
+  sync and subtract toggles found by icon, match colour swatch hidden in NORMAL, hidden
+  Single view button and default Sync views; the embedded panel without the back button
+  still has its top toolbar holding only the seven mode controls (no back button, the sync
+  toggle in the right side toolbar); dispose safety; EP registration and order before
+  BinaryDiffTool; offscreen render to `build/reports/render/diff-tool.png`, which now
+  includes the top row).
 - After canvas changes, run `test` and inspect `build/reports/render/*.png` (including
-  `compare.png` and `diff-tool.png`).
+  `compare.png`, `compare-subtract*.png` and `diff-tool.png`).
 
 ## Release checklist
 
@@ -283,25 +382,163 @@ Only when explicitly asked to release:
   `onStateChanged` callback for `openInRightSplit`/New Window). New comparisons default to
   `syncViews = true`; a restored/cached state keeps the stored value (false stays false). The
   tab is still ephemeral (`mock://` light file is not resolvable on restart).
-- All three toolbars (`KtxEditorPanel`, `KtxDiffSidePanel`, `KtxDiffPanel`) are a single
-  `JPanel(KtxToolbarLayout(leftCount = N))`: N is 10 for the editor and side panels (counting the
-  hidden layer/face/slice pairs) and 2 for the diff panel. Do not replace the layout with
-  `FlowLayout` (always reports one row, so the wrapped rows are clipped and the preferred height
-  goes stale) or `BorderLayout` with WEST/EAST (the groups overlap instead of wrapping when the
-  toolbar narrows). Toolbar controls come only from `KtxToolbar` (`iconButton`, `labeledButton`,
-  `toggle`), which wires the `AllIcons` icon, tooltip, accessible name, margin and listener the
-  same way. Icon-only buttons carry no text — the caption is the tooltip (and the accessible
-  name); only the error card uses `labeledButton` with a visible caption and a leading icon.
-- `KtxToolbarButton` and `KtxToggleButton` are flat subclasses that paint their own hover and
-  pressed tints (`JBUI.CurrentTheme.ActionButton`) and sync `disabledIcon` via
-  `IconLoader.getDisabledIcon`: the platform UI paints no checked state for a flat toggle and no
-  hover/pressed tint for a flat button. Both are ports of `XlsToolbarButton`/`XlsToggleButton`
-  in xls-plugin. `KtxToggleButton` is icon-only with `normalIcon`/`selectedIcon` slots
-  (`selectedIcon` defaults to `normalIcon`) and is always square. Do not replace them with plain
-  `JButton`/`JToggleButton`.
+- All toolbars (`KtxEditorPanel`, both `KtxDiffSidePanel`s and the `KtxDiffPanel` top bar) are a
+  single `JPanel(KtxToolbarLayout(leftCount = N))`: N is 15 for the editor (ten base slots
+  counting the hidden layer/face/slice pairs plus the five zoom slots), 15 + `toolbarLeading`
+  for a comparison side (the left side keeps 15; the right side passes the sync toggle as
+  `toolbarLeading`, so 16), and 7 for the diff panel's top toolbar (subtract toggle, three
+  stage radios, threshold slider, threshold label, colour swatch), with the right-pinned Back
+  button added as an eighth component only when `showBackButton = true`. The top toolbar is
+  always created, including for the VCS diff tool (`showBackButton = false`), which gets the
+  seven mode controls and no Back button. Do not replace the layout with `FlowLayout` (always
+  reports one row, so the wrapped rows are clipped and the preferred height goes stale) or
+  `BorderLayout` with WEST/EAST (the groups overlap instead of wrapping when the toolbar
+  narrows): the layout wraps the left group too and puts the actions below all of its rows,
+  while the single-row fast
+  path keeps the old geometry. The default gaps are compact (`hgap = JBUI.scale(2)`,
+  `groupGap = JBUI.scale(12)`, `vgap = JBUI.scale(4)`), and icon-only factory buttons use
+  `JBUI.insets(2)` (a 26 px button, hit target still at least 20 px); the zoom label keeps a
+  fixed `JBUI.scale(44)` width. Toolbar controls come only from `KtxToolbar` (`iconButton`,
+  `labeledButton`, `toggle`, `radio`, `slider`, `colorSwatch`), which wires the icon, tooltip,
+  accessible name, margin and listener the same way. Icon-only buttons carry no text — the
+  caption is the tooltip (and the accessible name); only the error card uses `labeledButton`
+  with a visible caption and a leading icon. `KtxToolbar.radio` takes separate tooltip and
+  accessible name strings (radio captions do not read well as a name).
+- `KtxToolbarButton`, `KtxToggleButton` and `KtxRadioButton` are flat subclasses that paint their
+  own hover and pressed tints (`JBUI.CurrentTheme.ActionButton`) and sync `disabledIcon` via
+  `IconLoader.getDisabledIcon`: the platform UI paints no checked state for a flat toggle or
+  radio and no hover/pressed tint for a flat button. They are ports of
+  `XlsToolbarButton`/`XlsToggleButton` in xls-plugin. `KtxToggleButton` and `KtxRadioButton` are
+  icon-only with `normalIcon`/`selectedIcon` slots (`selectedIcon` defaults to `normalIcon`) and
+  are always square. `KtxRadioButton` is based on `JToggleButton`, not `JRadioButton`: the
+  platform `JRadioButton` UI paints its own round indicator and hides the icon slot, while the
+  toggle UI picks the icon from the button model like `KtxToggleButton`. Its RADIO_BUTTON
+  accessibility role is returned by an `AccessibleJToggleButton` subclass from
+  `getAccessibleContext()` (the toggle accessible context hard-codes TOGGLE_BUTTON and the
+  button classes have no `getAccessibleRole()` method). Exclusivity comes from `KtxRadioGroup`
+  (same file): it listens to the button model and clears the neighbours (a reset fires the
+  listener with `isSelected == false`, which is ignored, so no recursion); `ButtonGroup` is not
+  used anywhere in src. Because the base is a toggle, a click on the active radio deselects it;
+  the radio-style no-op contract is a panel-level one: the factory lambdas in
+  `KtxDiffPanel` have an `else` branch calling `updateStageRadio()` (a programmatic
+  `setSelected` fires no ActionEvent, so there is no recursion), and `setSubtractStage`
+  early-returns on the same stage. Do not replace them with plain
+  `JButton`/`JToggleButton`/`JRadioButton`. `KtxColorSwatchButton`
+  extends `KtxToolbarButton` and repaints its icon (colour over a checkerboard) whenever `color`
+  changes. The swatch and the stage radios are the exceptions to the "tooltip = accessible
+  name" convention: in the comparison toolbar the swatch's `accessibleName` is
+  `compare.matchColor` while its tooltip is `compare.matchColor.tooltip`, and each stage radio
+  uses `compare.stage.<key>` as the name with `compare.stage.<key>.tooltip` as the tooltip. The
+  panel swatch exception is pinned by
+  `KtxCompareTest.testPanelWithoutBackButtonKeepsSyncAndHidesExitButton`, the factory default
+  (`accessibleName == tooltip`) by
+  `KtxColorSwatchButtonTest.testTooltipDoublesAsAccessibleName`, and `KtxDiffToolTest` only pins
+  the swatch being hidden in NORMAL. Do not "align" the swatch or radios to the convention, that
+  breaks the a11y names.
 - `AllIcons.Diff.Compare` and `AllIcons.Actions.ShowDiff` do not exist in the 2025.2 (252)
   platform API, so the Sync views toggle uses `AllIcons.Diff.ArrowLeftRight` (Single view uses
-  `AllIcons.Actions.Back`). Compiling against 252 catches any icon that ships only in newer IDEs.
+  `AllIcons.Actions.Back`) and the Subtract comparison toggle uses `AllIcons.Actions.Diff`; the
+  stage radio group uses `AllIcons.General.ArrowLeft`, `AllIcons.Actions.Diff` and
+  `AllIcons.General.ArrowRight` (all present in 252, verified with javap against
+  app-client.jar). Compiling against 252 catches any icon that ships only in newer IDEs.
+- In SUBTRACT the hidden side stays in the `JBSplitter` and is toggled with `isVisible` plus
+  `revalidate`/`repaint`: the visible child gets all the space and the splitter keeps its
+  proportion, while both canvases stay alive with bounds. This is the supported SUBTRACT path;
+  do not remove/re-add sides or replace the splitter.
+- The subtract controls are owned by `KtxDiffPanel` and live in its always-present top toolbar
+  (`KtxToolbarLayout(leftCount = 7)`), not in the side toolbars: `subtractToggle` (always
+  visible), the three stage radios (exclusive through `KtxRadioGroup`), the threshold
+  slider/value label and the swatch are the toolbar's left group, so they stay visible on
+  every stage — hiding the left side in the AFTER stage cannot hide them (this is the user
+  regression that moved the controls out of `leftToolbarExtras`). The Single view button
+  (`compare.back` / `onExit`) is the toolbar's right-pinned action and exists only when
+  `showBackButton = true`; the VCS diff tool (`showBackButton = false`) still gets the top
+  toolbar with the seven mode controls and no Back button — the top toolbar is always created,
+  do not "restore" its absence for the no-back panel. `syncToggle` is passed to the right side
+  as `toolbarLeading` (the first control of its left group, ahead of the mip block) and is
+  hidden in SUBTRACT (the toggle itself is unavailable in the one-viewport mode); the live
+  `onViewChanged` binding stays attached, while stage transitions additionally perform the
+  one-shot source→target sync. In NORMAL only `subtractToggle` and `syncToggle` are visible;
+  everything else is shown only in SUBTRACT. Entering SUBTRACT always resets the stage to
+  COMPARE and arms no stage-transition sync; leaving keeps the remembered stage.
+  `updateToolbarForMode()` toggles visibility, revalidates and repaints the top toolbar, and
+  calls `rightSide.revalidateLeadingToolbar()`: the sync toggle is the leading control of the
+  right side toolbar, not a top toolbar member, so hiding or showing it must re-lay out that
+  side toolbar; no per-side `revalidateToolbar()` method is needed — `revalidateLeadingToolbar()`
+  is the single side-toolbar revalidation point. The sides host none of the subtract
+  controls; `toolbarLeading` (used for the sync toggle) is the only side-toolbar seam.
+- The match colour popup is the plugin's own `KtxMatchColorPopup` (a header row with the title
+  and a close button, four 0..255 R/G/B/A sliders with value labels and a preview over a
+  transparency checkerboard, built with the public
+  `JBPopupFactory.createComponentPopupBuilder`), not `ColorChooserService` (used by the earlier
+  implementation) and not the deprecated `com.intellij.ui.ColorChooser`. The header lives in the
+  popup content (`BorderLayout.NORTH`, title WEST, close button EAST — `AllIcons.General.Close`,
+  there is no `AllIcons.General.Cross` in 252 — with tooltip and accessible name
+  `compare.matchColor.close`); the builder's `setTitle` is not used, so there is no second
+  platform title strip. The close button calls `onClose` (wired to `JBPopup.cancel()`), while
+  Escape and an outside click still close the popup as well. `createPopup` shows the popup with
+  `show(RelativePoint(anchor, Point(0, anchor.height)))`, anchored below the swatch at its
+  bottom-left corner (the platform clamps X to the screen); `show(Component)` was the cause of
+  the popup landing in a screen corner (sentinel -1,-1 coordinates), and `JBPopup` in 252 has
+  neither `show(Point)` nor `showInBestPositionFor(Component)`. Every slider change calls
+  `setMatchColor(argb)` with the full ARGB packed explicitly as `(a << 24) | (r << 16) | (g << 8) | b`
+  and passes it through without relying on implicit conversions; alpha is mandatory for the
+  swatch and the overlay. The swatch and overlay preview live through the coalescing overlay
+  queue; there are no Apply/Cancel buttons. `KtxDiffPanel.openColorChooser` is the seam tests
+  replace to avoid showing the popup; do not open the popup directly from tests. The default
+  colour stays `0x80FFF0BE` (RGB(255, 240, 190), alpha 128).
+- Threshold: `OverlayMath.MAX_THRESHOLD_PERCENT = 10` is the UI scale limit; the slider runs
+  0..10 with step 1 and default 0, and `setThresholdPercent` coerces 0..10. `thresholdFromPercent`
+  stays general (`(percent.coerceIn(0, 100) * 255 + 50) / 100`), so 10 % = 26/255; do not
+  "rescale" it to the 0..10 UI range.
+- Subtraction overlay: `OverlaySource` is built off the EDT and cached by image identity
+  (`before === ... && after === ...`); a single-slot queue coalesces requests (the last one wins)
+  and only `render` reruns for a new threshold or match colour. `overlayGeneration` is bumped
+  only on invalidation (leaving SUBTRACT, a stage change, `dropOverlay`, dispose); image,
+  threshold and colour changes enqueue with the current generation, and FIFO order plus the
+  identity check keep the latest request effective. A side showing its error card is not
+  overlay-eligible (`overlayEligible()`, `onErrorShown` -> `dropOverlay()`); returning to a valid
+  level rebuilds the overlay, including a cached level, whose cache hit also restores the image
+  card (`errorShown = false`, `showCard(CARD_IMAGE)`). The side display override
+  (`setDisplayOverride`/`clearDisplayOverride`) changes only what the canvas paints: `current`,
+  the LRU cache and the combos stay untouched.
+- View continuity: entering SUBTRACT silently fits the visible (left) canvas into the
+  full-width viewport, returning to NORMAL silently fits each side into its own half
+  independently of Sync views, and the old exit carry-over sync is gone. Mode-change fits go
+  through `KtxDiffPanel.fitOnModeChange`: an immediate `ImageCanvas.fitSilently()` on the
+  current bounds plus a one-shot `componentResized` corrective listener (`modeFitListeners`)
+  that refits on the final bounds and removes itself; `cancelModeFitListener` replaces the
+  pending listener on the next mode change, is also called for the right canvas on SUBTRACT
+  entry (a leftover listener from an earlier exit must not fire when the hidden side expands on
+  a stage change), and `dispose` cancels every listener. The resize listener is the fix for the
+  fit race: the splitter's expansion layout pass is not ordered against queued EDT tasks, so a
+  fit queued with `invokeLater` (the old `applyViewAfterLayout` path) runs on the half-width
+  bounds and is never recomputed; `validate()` is no substitute -- it is a no-op without a peer
+  (headless panel), `validateTree()` recurses only into invalid children, and `JBSplitter`
+  assigns bounds to the visible child without revalidating its inner layout, so a resize event
+  is the only deterministic "bounds are final" signal. Until that resize event lands, the
+  immediate fit still reflects the pre-layout bounds, so the view temporarily matches the stale
+  width; a normal EDT cycle drains layout and resize events before painting, so no such frame
+  is shown, but a deferred layout pass would paint a stale-width frame. Known limitation: if
+  the canvas never resizes after a mode change (hidden or unlaid-out panel), the armed
+  listener stays until the next mode change or `dispose`, and an unrelated resize in between
+  refits and wipes any manual pan/zoom. Do not replace `fitSilently` with the public `fit()` on
+  mode changes: `onViewChanged` feeds the live `UvViewSync`, so one side's fit would overwrite
+  the other's. A canvas that has no image yet is skipped: the initial pending fit applies on
+  the current bounds once the image is shown. Stage transitions inside SUBTRACT (a click on a
+  stage radio, or `setSubtractStage`) keep the one-shot sync (`syncFromLeft` into AFTER /
+  `syncFromRight` out of AFTER) when sync is enabled, and it must wait until both the source and
+  the target canvas have final bounds (nested `applyViewAfterLayout`, source then target):
+  a stage change makes the splitter re-lay out the newly shown (previously hidden) side, and
+  its UV view is stale until its own layout/fit correction runs, so copying the intermediate
+  view gives a wrong transform. The stage reset on mode entry passes
+  COMPARE as the previous stage, so it arms no stage-transition sync: a remembered AFTER
+  (leaving SUBTRACT keeps the stage) must not queue `syncFromRight` over the entry fit when the
+  bounds stay unchanged. Live pan/zoom sync is unchanged in NORMAL, including after returning
+  from SUBTRACT; the sync toggle is the first control of the right side toolbar
+  (`toolbarLeading`) and is hidden in SUBTRACT. In
+  SUBTRACT the comparison is always raw R,G,B,A, while the overlay is drawn through the left
+  side's channel selector (`showCurrent` -> `ChannelRender`).
 - `KtxEditorPanel`/`KtxEditorState` are single-view only: the in-editor Compare button, file
   chooser, `startCompare`/`exitCompare`/`isComparing` and the compare fields of
   `KtxEditorState` are gone; comparison state lives in `KtxDiffEditorState`. The Single view
@@ -330,9 +567,10 @@ Only when explicitly asked to release:
   `DiffRequestProcessor.DefaultState.destroy()` when the diff tab closes;
   `KtxDiffViewer.dispose()` is idempotent, detaches the panel's status callback and disposes
   the embedded `KtxDiffPanel`. `KtxDiffPanel` has two consumers — `KtxDiffFileEditor`
-  (`showBackButton = true`: Single view button and `onStateChanged` caching) and
-  `KtxDiffViewer` (`showBackButton = false`: no Single view button, viewer-owned status line)
-  — so changing its contract means updating both consumers, `KtxCompareTest` and
-  `KtxDiffToolTest`.
+  (`showBackButton = true`: top toolbar with the seven mode controls and the right-pinned
+  Single view button, plus `onStateChanged` caching) and `KtxDiffViewer`
+  (`showBackButton = false`: top toolbar with the same seven mode controls and no Single view
+  button, viewer-owned status line) — so changing its contract means updating both consumers,
+  `KtxCompareTest` and `KtxDiffToolTest`. The top toolbar is always present in both.
 - Git normalizes line endings via `.gitattributes`; the working tree may show CRLF. Do not
   reformat files just to change line endings.
