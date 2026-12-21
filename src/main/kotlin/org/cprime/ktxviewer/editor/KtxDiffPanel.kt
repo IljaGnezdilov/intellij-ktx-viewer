@@ -3,8 +3,8 @@ package org.cprime.ktxviewer.editor
 import com.intellij.icons.AllIcons
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.ui.popup.JBPopup
 import com.intellij.openapi.vfs.VirtualFile
-import com.intellij.ui.ColorChooserService
 import com.intellij.ui.JBSplitter
 import com.intellij.ui.components.JBLabel
 import com.intellij.ui.components.JBSlider
@@ -14,6 +14,9 @@ import org.cprime.ktxviewer.KtxViewerBundle
 import org.cprime.ktxviewer.decode.DecodedImage
 import org.cprime.ktxviewer.ui.ImageCanvas
 import org.cprime.ktxviewer.ui.KtxColorSwatchButton
+import org.cprime.ktxviewer.ui.KtxMatchColorPopup
+import org.cprime.ktxviewer.ui.KtxRadioButton
+import org.cprime.ktxviewer.ui.KtxRadioGroup
 import org.cprime.ktxviewer.ui.KtxToggleButton
 import org.cprime.ktxviewer.ui.KtxToolbar
 import org.cprime.ktxviewer.ui.KtxToolbarLayout
@@ -25,7 +28,6 @@ import java.awt.Dimension
 import java.awt.event.ComponentAdapter
 import java.awt.event.ComponentEvent
 import java.util.HashMap
-import java.util.Hashtable
 import javax.swing.JComponent
 import javax.swing.JPanel
 import javax.swing.SwingUtilities
@@ -35,18 +37,20 @@ import javax.swing.SwingUtilities
  * UV-based view synchronization.
  *
  * Two modes share the panel:
- * - the comparison tab ([KtxDiffFileEditor]) with [showBackButton] `true`: it offers the
- *   "Single view" button wired to [onExit] and caches the captured state on
+ * - the comparison tab ([KtxDiffFileEditor]) with [showBackButton] `true`: the always-present
+ *   top toolbar carries the mode controls in its left group and the "Single view" button wired
+ *   to [onExit] as its right-pinned action; the panel caches the captured state on
  *   [KtxDiffVirtualFile.lastState] through [onStateChanged] so a new editor opened by split/move
  *   inherits the selection; the provider never serializes the state, and two split copies keep
  *   independent snapshots;
- * - the platform diff tool ([KtxDiffTool]) with [showBackButton] `false`: the diff window owns the
- *   tab, so the button is hidden and closing the tab is the only way back.
+ * - the platform diff tool ([KtxDiffTool]) with [showBackButton] `false`: the top toolbar still
+ *   carries the mode controls (so the mode can be switched and left there) but has no back
+ *   button; the diff window owns the tab, so closing it is the only way back.
  *
  * [DiffViewMode.NORMAL] is the side-by-side comparison. [DiffViewMode.SUBTRACT] shows one side at
  * a time in three [SubtractStage]s: BEFORE (left texture), COMPARE (the left canvas shows the
  * subtraction overlay: the right texture resampled to the left resolution, with every texel whose
- * max-channel delta is within the threshold tinted by the match colour) and AFTER (right
+ * max-channel delta is within the threshold (0–10 %) tinted by the match colour) and AFTER (right
  * texture). The hidden side is hidden through [JBSplitter] child visibility: with one visible
  * child the splitter gives it all the space and keeps its proportion, so both canvases stay alive
  * and keep their bounds. Entering SUBTRACT always resets the stage to COMPARE.
@@ -77,15 +81,27 @@ import javax.swing.SwingUtilities
  * effective. [OverlaySource] is cached by image identity: for a new threshold or match colour only
  * `render` is recomputed. A side showing its error card is not overlay-eligible and drops the
  * overlay until a valid image is shown again. The background code reads only immutable decoded
- * pixels and never touches the sides' decoders, decompressors or LRU caches. The match colour
- * chooser is reached through [pickColor] so tests can replace the modal platform dialog.
+ * pixels and never touches the sides' decoders, decompressors or LRU caches. The match colour is
+ * edited in the plugin's own [KtxMatchColorPopup]: four 0..255 channel sliders (red, green, blue,
+ * alpha) and a preview of the current colour over a transparency checkerboard. Every slider change
+ * calls [setMatchColor] with the resulting ARGB value (alpha included), so the swatch and the
+ * subtraction overlay preview the colour live through the coalescing overlay queue. The popup is
+ * created through [openColorChooser] (which in turn creates it through [createColorPopup]) so
+ * tests can replace it without a modal dialog; the platform `ColorChooserService` is not used.
  *
- * The toolbar is one [KtxToolbarLayout] with `leftCount = 5`; the slots are `syncToggle`,
- * `subtractToggle`, `stageSlider`, `thresholdSlider`, `thresholdValueLabel` in the left group and
- * `swatchButton`, `backButton` (when [showBackButton]) as right-pinned actions that wrap below the
- * left group on a narrow toolbar. Visibility follows the mode: in NORMAL only `syncToggle`,
- * `subtractToggle` and the optional back button are visible; in SUBTRACT `syncToggle` is hidden and
- * the subtract toggle, both sliders, the threshold label and the swatch are shown. `updatingSubtractUi`
+ * The subtraction controls live in the panel's always-present top toolbar: [subtractToggle], the
+ * stage radio group (Left | Overlay | Right, a [KtxRadioGroup] of [KtxRadioButton]s),
+ * [thresholdSlider], [thresholdValueLabel] and [swatchButton] are the toolbar's left group
+ * ([KtxToolbarLayout] with `leftCount = 7`), so they stay visible on every stage -- hiding the
+ * left side in the AFTER stage cannot hide the controls. The optional back button wired to
+ * [onExit] is the toolbar's right-pinned action and exists only when [showBackButton] is `true`;
+ * the VCS diff tool ([KtxDiffTool]) gets the same top toolbar with the mode controls and no back
+ * button. [syncToggle] leads the right side's toolbar (`toolbarLeading`), ahead of the mip block.
+ * The panel owns every control and its state. The stage is selected by clicking a radio; a click
+ * on the active radio is a no-op ([setSubtractStage] early-returns on the same stage, so no fit,
+ * sync or overlay invalidation runs). Visibility follows the mode: in NORMAL only [syncToggle]
+ * and [subtractToggle] are visible; in SUBTRACT [syncToggle] is hidden and the subtract toggle,
+ * the stage radios, the threshold slider and label and the swatch are shown. `updatingSubtractUi`
  * suppresses the control listeners while the panel updates them programmatically
  * ([setSubtractStage], [setThresholdPercent], [setMatchColor], [updateToolbarForMode]).
  */
@@ -107,22 +123,96 @@ internal class KtxDiffPanel(
     var onStateChanged: (() -> Unit)? = null
 
     /**
-     * Dialog seam for the match colour: by default the platform colour chooser opens with opacity
-     * enabled; tests replace it to avoid the modal dialog. Nulled on dispose.
+     * Popup seam for the match colour: by default the plugin's [KtxMatchColorPopup] opens anchored
+     * at the swatch and reports every slider change through `onChange`; tests replace it to avoid
+     * showing a popup. Nulled on dispose.
      */
-    internal var pickColor: ((parent: Component, current: Color) -> Color?)? = { parent, current ->
-        ColorChooserService.instance.showDialog(
-            parent,
-            KtxViewerBundle.message("compare.matchColor.title"),
-            current,
-            enableOpacity = true,
-        )
-    }
+    internal var openColorChooser: ((anchor: Component, current: Color, onChange: (Int) -> Unit) -> Unit)? =
+        { anchor, current, onChange ->
+            colorPopup?.cancel()
+            colorPopup = createColorPopup?.invoke(anchor, current, onChange)
+        }
 
-    private val leftSide = KtxDiffSidePanel(project, leftFile, state.left)
-    private val rightSide = KtxDiffSidePanel(project, rightFile, state.right)
-    private val splitter = JBSplitter(false, 0.5f)
-    private val sync = UvViewSync(leftSide.canvas, rightSide.canvas)
+    /**
+     * Factory seam for the popup opened by the default [openColorChooser]: tests replace it to
+     * record the popup lifecycle without showing a popup. Nulled on dispose.
+     */
+    internal var createColorPopup: ((anchor: Component, initial: Color, onChange: (Int) -> Unit) -> JBPopup)? =
+        { anchor, initial, onChange -> KtxMatchColorPopup.createPopup(anchor, initial, onChange) }
+    private var colorPopup: JBPopup? = null
+
+    // Ephemeral subtraction state: not part of KtxDiffEditorState.
+    private var diffMode = DiffViewMode.NORMAL
+    private var subtractStage = SubtractStage.COMPARE
+    private var thresholdPercent = OverlayMath.DEFAULT_THRESHOLD_PERCENT
+    private var matchColorArgb = OverlayMath.DEFAULT_MATCH_COLOR_ARGB
+    private var applyingStage = false
+    private var updatingSubtractUi = false
+
+    // Toolbar controls: hidden in NORMAL, shown in SUBTRACT (see updateToolbarForMode). The
+    // panel owns them and hosts the mode controls in its top toolbar and the sync toggle in the
+    // right side toolbar, so they must be constructed before the toolbar and the sides.
+    private val subtractToggle = KtxToolbar.toggle(
+        AllIcons.Actions.Diff,
+        KtxViewerBundle.message("compare.subtract.tooltip"),
+        KtxViewerBundle.message("compare.subtract"),
+    ) { selected ->
+        if (!updatingSubtractUi) {
+            setDiffMode(if (selected) DiffViewMode.SUBTRACT else DiffViewMode.NORMAL)
+        }
+    }
+    private val stageLeftRadio = KtxToolbar.radio(
+        AllIcons.General.ArrowLeft,
+        KtxViewerBundle.message("compare.stage.left.tooltip"),
+        KtxViewerBundle.message("compare.stage.left"),
+    ) { selected ->
+        if (!updatingSubtractUi) {
+            if (selected) setSubtractStage(SubtractStage.BEFORE) else updateStageRadio()
+        }
+    }
+    private val stageOverlayRadio = KtxToolbar.radio(
+        AllIcons.Actions.Diff,
+        KtxViewerBundle.message("compare.stage.overlay.tooltip"),
+        KtxViewerBundle.message("compare.stage.overlay"),
+    ) { selected ->
+        if (!updatingSubtractUi) {
+            if (selected) setSubtractStage(SubtractStage.COMPARE) else updateStageRadio()
+        }
+    }
+    private val stageRightRadio = KtxToolbar.radio(
+        AllIcons.General.ArrowRight,
+        KtxViewerBundle.message("compare.stage.right.tooltip"),
+        KtxViewerBundle.message("compare.stage.right"),
+    ) { selected ->
+        if (!updatingSubtractUi) {
+            if (selected) setSubtractStage(SubtractStage.AFTER) else updateStageRadio()
+        }
+    }
+    private val stageRadioGroup = KtxRadioGroup().apply {
+        add(stageLeftRadio)
+        add(stageOverlayRadio)
+        add(stageRightRadio)
+    }
+    private val thresholdSlider = KtxToolbar.slider(
+        0,
+        OverlayMath.MAX_THRESHOLD_PERCENT,
+        thresholdPercent,
+        KtxViewerBundle.message("compare.threshold.tooltip"),
+    ).apply {
+        preferredSize = Dimension(JBUI.scale(140), preferredSize.height)
+        addChangeListener { if (!updatingSubtractUi) setThresholdPercent(value) }
+    }
+    private val thresholdValueLabel = JBLabel(
+        KtxViewerBundle.message("compare.threshold.value", thresholdPercent),
+    ).apply {
+        preferredSize = Dimension(JBUI.scale(40), preferredSize.height)
+    }
+    private val swatchButton = KtxToolbar.colorSwatch(
+        Color(matchColorArgb, true),
+        KtxViewerBundle.message("compare.matchColor.tooltip"),
+    ) { chooseMatchColor() }.apply {
+        accessibleContext.accessibleName = KtxViewerBundle.message("compare.matchColor")
+    }
     private val syncToggle = KtxToolbar.toggle(
         AllIcons.Diff.ArrowLeftRight,
         KtxViewerBundle.message("compare.sync.tooltip"),
@@ -130,6 +220,22 @@ internal class KtxDiffPanel(
     ) { enabled -> if (!updatingSyncUi) setSyncEnabled(enabled) }
     private val sideALabel = KtxViewerBundle.message("compare.sideA")
     private val sideBLabel = KtxViewerBundle.message("compare.sideB")
+
+    // The right side hosts the sync toggle as the leading control of its toolbar; the mode
+    // controls live in the panel's top toolbar.
+    private val leftSide = KtxDiffSidePanel(
+        project,
+        leftFile,
+        state.left,
+    )
+    private val rightSide = KtxDiffSidePanel(
+        project,
+        rightFile,
+        state.right,
+        toolbarLeading = listOf(syncToggle),
+    )
+    private val splitter = JBSplitter(false, 0.5f)
+    private val sync = UvViewSync(leftSide.canvas, rightSide.canvas)
 
     /** Retries the initial sync after the panel gets real bounds, then removes itself. */
     private val initialSyncListener = object : ComponentAdapter() {
@@ -149,13 +255,6 @@ internal class KtxDiffPanel(
     private var restoring = false
     private var disposed = false
 
-    // Ephemeral subtraction state: not part of KtxDiffEditorState.
-    private var diffMode = DiffViewMode.NORMAL
-    private var subtractStage = SubtractStage.COMPARE
-    private var thresholdPercent = OverlayMath.DEFAULT_THRESHOLD_PERCENT
-    private var matchColorArgb = OverlayMath.DEFAULT_MATCH_COLOR_ARGB
-    private var applyingStage = false
-
     // One-shot corrective fits armed by the mode-change hooks; see fitOnModeChange. Keyed by
     // canvas so the next mode change replaces the pending correction instead of stacking.
     private val modeFitListeners = HashMap<ImageCanvas, ComponentAdapter>()
@@ -169,59 +268,7 @@ internal class KtxDiffPanel(
     private var overlayRunning = false
     private var overlayQueued: OverlayRequest? = null
 
-    // Subtraction toolbar controls: hidden in NORMAL, shown in SUBTRACT (see updateToolbarForMode).
-    private val subtractToggle = KtxToolbar.toggle(
-        AllIcons.Actions.Diff,
-        KtxViewerBundle.message("compare.subtract.tooltip"),
-        KtxViewerBundle.message("compare.subtract"),
-    ) { selected ->
-        if (!updatingSubtractUi) {
-            setDiffMode(if (selected) DiffViewMode.SUBTRACT else DiffViewMode.NORMAL)
-        }
-    }
-    private val stageSlider = KtxToolbar.slider(
-        0,
-        SubtractStage.entries.size - 1,
-        SubtractStage.COMPARE.ordinal,
-        KtxViewerBundle.message("compare.stage.tooltip"),
-    ).apply {
-        snapToTicks = true
-        minorTickSpacing = 1
-        majorTickSpacing = 1
-        paintTicks = true
-        paintLabels = true
-        labelTable = Hashtable<Int, Component>().apply {
-            put(SubtractStage.BEFORE.ordinal, JBLabel(KtxViewerBundle.message("compare.stage.before")))
-            put(SubtractStage.COMPARE.ordinal, JBLabel(KtxViewerBundle.message("compare.stage.compare")))
-            put(SubtractStage.AFTER.ordinal, JBLabel(KtxViewerBundle.message("compare.stage.after")))
-        }
-        preferredSize = Dimension(JBUI.scale(220), preferredSize.height)
-        addChangeListener {
-            if (!updatingSubtractUi) setSubtractStage(SubtractStage.entries[value])
-        }
-    }
-    private val thresholdSlider = KtxToolbar.slider(
-        0,
-        100,
-        thresholdPercent,
-        KtxViewerBundle.message("compare.threshold.tooltip"),
-    ).apply {
-        preferredSize = Dimension(JBUI.scale(140), preferredSize.height)
-        addChangeListener { if (!updatingSubtractUi) setThresholdPercent(value) }
-    }
-    private val thresholdValueLabel = JBLabel(
-        KtxViewerBundle.message("compare.threshold.value", thresholdPercent),
-    ).apply {
-        preferredSize = Dimension(JBUI.scale(40), preferredSize.height)
-    }
-    private val swatchButton = KtxToolbar.colorSwatch(
-        Color(matchColorArgb, true),
-        KtxViewerBundle.message("compare.matchColor.tooltip"),
-    ) { chooseMatchColor() }.apply {
-        accessibleContext.accessibleName = KtxViewerBundle.message("compare.matchColor")
-    }
-    private var updatingSubtractUi = false
-    private val toolbarPanel = createToolbar(showBackButton)
+    private val toolbarPanel: JPanel = createToolbar(showBackButton)
 
     init {
         add(toolbarPanel, BorderLayout.NORTH)
@@ -272,18 +319,17 @@ internal class KtxDiffPanel(
     // ------------------------------------------------------------------ UI construction
 
     private fun createToolbar(showBackButton: Boolean): JPanel {
-        // leftCount = 5 is the number of left slots, including the subtract controls hidden in
-        // NORMAL; KtxToolbarLayout skips hidden components. showBackButton = false leaves the
-        // right group with the swatch only.
-        val panel = JPanel(KtxToolbarLayout(leftCount = 5))
+        // leftCount = 7: the mode controls are the left group on every stage; the optional back
+        // button is the right-pinned action.
+        val panel = JPanel(KtxToolbarLayout(leftCount = 7))
         panel.border = JBUI.Borders.empty(4, 6)
-        panel.add(syncToggle)
         panel.add(subtractToggle)
-        panel.add(stageSlider)
+        panel.add(stageLeftRadio)
+        panel.add(stageOverlayRadio)
+        panel.add(stageRightRadio)
         panel.add(thresholdSlider)
         panel.add(thresholdValueLabel)
         panel.add(swatchButton)
-
         if (showBackButton) {
             panel.add(
                 KtxToolbar.iconButton(
@@ -292,7 +338,6 @@ internal class KtxDiffPanel(
                 ) { onExit?.invoke() },
             )
         }
-
         return panel
     }
 
@@ -305,17 +350,23 @@ internal class KtxDiffPanel(
             updatingSubtractUi = false
         }
         syncToggle.isVisible = !subtract
-        stageSlider.isVisible = subtract
+        stageLeftRadio.isVisible = subtract
+        stageOverlayRadio.isVisible = subtract
+        stageRightRadio.isVisible = subtract
         thresholdSlider.isVisible = subtract
         thresholdValueLabel.isVisible = subtract
         swatchButton.isVisible = subtract
         toolbarPanel.revalidate()
         toolbarPanel.repaint()
+        // syncToggle is the leading control of the right side toolbar, not a top toolbar member,
+        // so hiding or showing it must also re-lay out that side toolbar.
+        rightSide.revalidateLeadingToolbar()
     }
 
     private fun chooseMatchColor() {
-        val chosen = pickColor?.invoke(swatchButton, Color(matchColorArgb, true)) ?: return
-        setMatchColor(chosen.rgb)
+        openColorChooser?.invoke(swatchButton, Color(matchColorArgb, true)) { argb ->
+            setMatchColor(argb)
+        }
     }
 
     // ------------------------------------------------------------------ sync and side readiness
@@ -375,12 +426,12 @@ internal class KtxDiffPanel(
         if (stage == previous) return
         subtractStage = stage
         if (diffMode == DiffViewMode.SUBTRACT) applySubtractStage(previous)
-        updateStageSlider()
+        updateStageRadio()
     }
 
     internal fun setThresholdPercent(percent: Int) {
         if (disposed) return
-        val coerced = percent.coerceIn(0, 100)
+        val coerced = percent.coerceIn(0, OverlayMath.MAX_THRESHOLD_PERCENT)
         if (coerced == thresholdPercent) return
         thresholdPercent = coerced
         updatingSubtractUi = true
@@ -413,13 +464,19 @@ internal class KtxDiffPanel(
 
     internal fun subtractToggle(): KtxToggleButton = subtractToggle
 
-    internal fun stageSlider(): JBSlider = stageSlider
+    internal fun stageRadioButton(stage: SubtractStage): KtxRadioButton = when (stage) {
+        SubtractStage.BEFORE -> stageLeftRadio
+        SubtractStage.COMPARE -> stageOverlayRadio
+        SubtractStage.AFTER -> stageRightRadio
+    }
 
     internal fun thresholdSlider(): JBSlider = thresholdSlider
 
     internal fun thresholdValueLabel(): JBLabel = thresholdValueLabel
 
     internal fun swatchButton(): KtxColorSwatchButton = swatchButton
+
+    internal fun colorPopupOrNull(): JBPopup? = colorPopup
 
     /** The last overlay applied to the left canvas; null outside SUBTRACT/COMPARE or without both sides. */
     internal fun overlayPixelsOrNull(): IntArray? = overlayPixels
@@ -444,7 +501,7 @@ internal class KtxDiffPanel(
         // Every entry into SUBTRACT restarts from the comparison overlay.
         subtractStage = SubtractStage.COMPARE
         applySubtractStage(SubtractStage.COMPARE)
-        updateStageSlider()
+        updateStageRadio()
         // The hidden side owes no correction: a leftover listener from an earlier exit must
         // not fire when the side later expands on a stage change.
         cancelModeFitListener(rightSide.canvas)
@@ -479,10 +536,10 @@ internal class KtxDiffPanel(
         fitOnModeChange(rightSide.canvas)
     }
 
-    private fun updateStageSlider() {
+    private fun updateStageRadio() {
         updatingSubtractUi = true
         try {
-            stageSlider.setValueWithoutEvents(subtractStage.ordinal)
+            stageRadioButton(subtractStage).isSelected = true
         } finally {
             updatingSubtractUi = false
         }
@@ -523,16 +580,26 @@ internal class KtxDiffPanel(
         }
         if (sync.enabled && diffMode == DiffViewMode.SUBTRACT) {
             if (stage == SubtractStage.AFTER && previousStage != SubtractStage.AFTER) {
-                applyViewAfterLayout(rightSide.canvas) {
-                    if (disposed || diffMode != DiffViewMode.SUBTRACT || !sync.enabled) return@applyViewAfterLayout
-                    if (subtractStage != SubtractStage.AFTER) return@applyViewAfterLayout
-                    sync.syncFromLeft()
+                // The sync reads the left canvas (source) and writes the right one (target); both
+                // must have their final layout bounds, because the hidden side is re-laid out by
+                // the splitter on mode changes, which shifts its UV view until its fit correction
+                // runs.
+                applyViewAfterLayout(leftSide.canvas) {
+                    if (disposed) return@applyViewAfterLayout
+                    applyViewAfterLayout(rightSide.canvas) target@{
+                        if (disposed || diffMode != DiffViewMode.SUBTRACT || !sync.enabled) return@target
+                        if (subtractStage != SubtractStage.AFTER) return@target
+                        sync.syncFromLeft()
+                    }
                 }
             } else if (previousStage == SubtractStage.AFTER && stage != SubtractStage.AFTER) {
-                applyViewAfterLayout(leftSide.canvas) {
-                    if (disposed || diffMode != DiffViewMode.SUBTRACT || !sync.enabled) return@applyViewAfterLayout
-                    if (subtractStage != stage) return@applyViewAfterLayout
-                    sync.syncFromRight()
+                applyViewAfterLayout(rightSide.canvas) {
+                    if (disposed) return@applyViewAfterLayout
+                    applyViewAfterLayout(leftSide.canvas) target@{
+                        if (disposed || diffMode != DiffViewMode.SUBTRACT || !sync.enabled) return@target
+                        if (subtractStage != stage) return@target
+                        sync.syncFromRight()
+                    }
                 }
             }
         }
@@ -774,7 +841,10 @@ internal class KtxDiffPanel(
             overlaySource = null
         }
         overlayPixels = null
-        pickColor = null
+        colorPopup?.cancel()
+        colorPopup = null
+        openColorChooser = null
+        createColorPopup = null
         onStatusText = null
         onExit = null
         onStateChanged = null

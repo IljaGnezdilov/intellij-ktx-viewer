@@ -2,6 +2,7 @@ package org.cprime.ktxviewer.editor
 
 import com.intellij.icons.AllIcons
 import com.intellij.openapi.Disposable
+import com.intellij.openapi.ui.popup.JBPopup
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.testFramework.PlatformTestUtil
@@ -14,7 +15,9 @@ import org.cprime.ktxviewer.decode.DecodedImage
 import org.cprime.ktxviewer.ui.ChannelRender
 import org.cprime.ktxviewer.ui.ChannelView
 import org.cprime.ktxviewer.ui.ImageCanvas
+import org.cprime.ktxviewer.ui.KtxRadioButton
 import org.cprime.ktxviewer.ui.KtxToggleButton
+import org.cprime.ktxviewer.ui.KtxToolbarLayout
 import org.cprime.ktxviewer.ui.UvView
 import java.awt.CardLayout
 import java.awt.Color
@@ -23,6 +26,7 @@ import java.awt.Container
 import java.awt.Rectangle
 import java.awt.image.BufferedImage
 import java.io.File
+import java.lang.reflect.Proxy
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.file.Files
@@ -217,7 +221,7 @@ class KtxSubtractCompareTest : BasePlatformTestCase() {
         }
     }
 
-    fun testThresholdZeroIsStrictEqualityAndHundredCoversEverything() {
+    fun testThresholdZeroIsStrictEqualityAndTenCoversSmallDeltas() {
         val p = DecodedImage.argb(255, 10, 20, 30)
         val q = DecodedImage.argb(255, 10, 20, 31)
         val leftPixels = intArrayOf(p, p)
@@ -234,15 +238,42 @@ class KtxSubtractCompareTest : BasePlatformTestCase() {
         assertEquals("delta 0 must be covered at 0%", OverlayMath.compositeSourceOver(match, p), initial[0])
         assertEquals("delta 1 must not be covered at 0%", q, initial[1])
 
+        // Out-of-scale values are coerced to the 10 % UI maximum (threshold 26).
         panel.setThresholdPercent(100)
+        assertEquals("100 must be coerced to the 10 % maximum", 10, panel.thresholdPercent())
         val expected = OverlaySource(panel.leftImageOrNull()!!, panel.rightImageOrNull()!!)
-            .render(OverlayMath.thresholdFromPercent(100), match)
-        awaitCondition("100% must cover every texel") {
+            .render(OverlayMath.thresholdFromPercent(10), match)
+        awaitCondition("10% must cover the delta-1 texel") {
             panel.overlayPixelsOrNull()?.contentEquals(expected) == true
         }
         val full = panel.overlayPixelsOrNull()!!
         assertEquals(OverlayMath.compositeSourceOver(match, p), full[0])
         assertEquals(OverlayMath.compositeSourceOver(match, q), full[1])
+    }
+
+    fun testTenPercentThresholdCoversDeltasUpTo26Only() {
+        val p = DecodedImage.argb(255, 0, 0, 0)
+        val within = DecodedImage.argb(255, 26, 0, 0) // delta 26, within 10 %
+        val above = DecodedImage.argb(255, 27, 0, 0) // delta 27, above 10 %
+        val panel = openPanel(
+            addFile("ten-left.ktx", TestTextures.rgba8(3, 1, intArrayOf(p, p, p))),
+            addFile("ten-right.ktx", TestTextures.rgba8(3, 1, intArrayOf(p, within, above))),
+        )
+        panel.setDiffMode(DiffViewMode.SUBTRACT)
+        awaitCondition("the overlay must be computed") { panel.overlayPixelsOrNull() != null }
+
+        panel.setThresholdPercent(10)
+        assertEquals("10 % must map to threshold 26", 26, OverlayMath.thresholdFromPercent(10))
+        val match = OverlayMath.DEFAULT_MATCH_COLOR_ARGB
+        val expected = OverlaySource(panel.leftImageOrNull()!!, panel.rightImageOrNull()!!)
+            .render(26, match)
+        awaitCondition("10% must cover delta 26 and keep delta 27") {
+            panel.overlayPixelsOrNull()?.contentEquals(expected) == true
+        }
+        val overlay = panel.overlayPixelsOrNull()!!
+        assertEquals("delta 0 must be covered at 10%", OverlayMath.compositeSourceOver(match, p), overlay[0])
+        assertEquals("delta 26 must be covered at 10%", OverlayMath.compositeSourceOver(match, within), overlay[1])
+        assertEquals("delta 27 must stay the after pixel at 10%", above, overlay[2])
     }
 
     fun testThresholdBoundaryIsInclusive() {
@@ -478,7 +509,7 @@ class KtxSubtractCompareTest : BasePlatformTestCase() {
         panel.setDiffMode(DiffViewMode.SUBTRACT)
         awaitCondition("the overlay must be computed") { panel.overlayPixelsOrNull() != null }
         panel.setSubtractStage(SubtractStage.AFTER)
-        panel.setThresholdPercent(50)
+        panel.setThresholdPercent(7)
         panel.setMatchColor(DecodedImage.argb(255, 10, 20, 30))
         val captured = panel.captureState()
         assertFalse("syncViews=false must be captured", captured.syncViews)
@@ -542,9 +573,9 @@ class KtxSubtractCompareTest : BasePlatformTestCase() {
         val leftPixels = IntArray(4) { base }
         val rightPixels = intArrayOf(
             base,
-            DecodedImage.argb(255, 40, 0, 0),
-            DecodedImage.argb(255, 60, 0, 0),
-            DecodedImage.argb(255, 90, 0, 0),
+            DecodedImage.argb(255, 10, 0, 0),
+            DecodedImage.argb(255, 18, 0, 0),
+            DecodedImage.argb(255, 26, 0, 0),
         )
         val panel = openPanel(
             addFile("rapid-left.ktx", TestTextures.rgba8(2, 2, leftPixels)),
@@ -554,25 +585,26 @@ class KtxSubtractCompareTest : BasePlatformTestCase() {
         awaitCondition("the initial overlay must be computed") { panel.overlayPixelsOrNull() != null }
 
         val match = OverlayMath.DEFAULT_MATCH_COLOR_ARGB
+        // thresholdFromPercent(4, 7, 10) == 10, 18, 26.
+        val expected4 = OverlaySource(panel.leftImageOrNull()!!, panel.rightImageOrNull()!!)
+            .render(OverlayMath.thresholdFromPercent(4), match)
+        val expected7 = OverlaySource(panel.leftImageOrNull()!!, panel.rightImageOrNull()!!)
+            .render(OverlayMath.thresholdFromPercent(7), match)
         val expected10 = OverlaySource(panel.leftImageOrNull()!!, panel.rightImageOrNull()!!)
             .render(OverlayMath.thresholdFromPercent(10), match)
-        val expected20 = OverlaySource(panel.leftImageOrNull()!!, panel.rightImageOrNull()!!)
-            .render(OverlayMath.thresholdFromPercent(20), match)
-        val expected30 = OverlaySource(panel.leftImageOrNull()!!, panel.rightImageOrNull()!!)
-            .render(OverlayMath.thresholdFromPercent(30), match)
-        assertFalse("the fixture must render differently per threshold", expected10.contentEquals(expected30))
-        assertFalse("the fixture must render differently at 20% too", expected20.contentEquals(expected30))
+        assertFalse("the fixture must render differently per threshold", expected4.contentEquals(expected10))
+        assertFalse("the fixture must render differently at 7% too", expected7.contentEquals(expected10))
 
+        panel.setThresholdPercent(4)
+        panel.setThresholdPercent(7)
         panel.setThresholdPercent(10)
-        panel.setThresholdPercent(20)
-        panel.setThresholdPercent(30)
-        assertEquals("thresholdPercent must store the coerced value", 30, panel.thresholdPercent())
+        assertEquals("thresholdPercent must store the coerced value", 10, panel.thresholdPercent())
         awaitCondition("the latest threshold must win") {
-            panel.overlayPixelsOrNull()?.contentEquals(expected30) == true
+            panel.overlayPixelsOrNull()?.contentEquals(expected10) == true
         }
         spinEventQueue(5)
         assertTrue("the latest threshold overlay must stay applied",
-            panel.overlayPixelsOrNull()!!.contentEquals(expected30))
+            panel.overlayPixelsOrNull()!!.contentEquals(expected10))
     }
 
     fun testDisposeWhileOverlayComputesIsSafe() {
@@ -583,9 +615,9 @@ class KtxSubtractCompareTest : BasePlatformTestCase() {
             addFile("dispose-right.ktx", TestTextures.rgba8(256, 256, IntArray(256 * 256) { q })),
         )
         panel.setDiffMode(DiffViewMode.SUBTRACT)
+        panel.setThresholdPercent(4)
+        panel.setThresholdPercent(7)
         panel.setThresholdPercent(10)
-        panel.setThresholdPercent(20)
-        panel.setThresholdPercent(30)
 
         panel.dispose()
         panel.dispose()
@@ -670,6 +702,72 @@ class KtxSubtractCompareTest : BasePlatformTestCase() {
         awaitCondition("the left view must stay unchanged with sync off") {
             sameView(leftCanvas.uvView(), leftView)
         }
+    }
+
+    fun testStageRadioClicksCarryUvViewWhenSyncOn() {
+        val fixture = openEqualDifferFixture()
+        val panel = fixture.panel
+        assertTrue("sync must be on by default", panel.isSyncEnabled())
+        panel.setDiffMode(DiffViewMode.SUBTRACT)
+        layoutPanel(panel)
+
+        val leftCanvas = panel.leftCanvas()
+        val rightCanvas = panel.rightCanvas()
+        leftCanvas.zoomIn()
+        leftCanvas.zoomIn()
+        val leftView = leftCanvas.uvView()!!
+
+        // Overlay -> Right click: the right canvas takes the left (visible) view.
+        panel.stageRadioButton(SubtractStage.AFTER).doClick()
+        layoutPanel(panel)
+        awaitCondition("clicking Right must sync the left view into the right canvas") {
+            sameView(rightCanvas.uvView(), leftView)
+        }
+
+        // AFTER: give the right canvas a distinct silent view.
+        rightCanvas.setUvView(UvView(0.25, 0.75, 20.0))
+        val rightApplied = rightCanvas.uvView()!!
+        assertTrue(
+            "the right view must differ from the old left view",
+            !sameView(rightApplied, leftView),
+        )
+
+        // Right -> Overlay click: the left canvas takes the right (visible) view.
+        panel.stageRadioButton(SubtractStage.COMPARE).doClick()
+        layoutPanel(panel)
+        awaitCondition("clicking Overlay must sync the right view into the left canvas") {
+            sameView(leftCanvas.uvView(), rightApplied)
+        }
+    }
+
+    fun testStageRadioClicksKeepOwnViewWhenSyncOff() {
+        val fixture = openEqualDifferFixture()
+        val panel = fixture.panel
+        panel.setSyncEnabled(false)
+        panel.setDiffMode(DiffViewMode.SUBTRACT)
+        layoutPanel(panel)
+
+        val leftCanvas = panel.leftCanvas()
+        val rightCanvas = panel.rightCanvas()
+        leftCanvas.zoomIn()
+        leftCanvas.zoomIn()
+        val leftView = leftCanvas.uvView()!!
+
+        panel.stageRadioButton(SubtractStage.AFTER).doClick()
+        layoutPanel(panel)
+        rightCanvas.setUvView(UvView(0.25, 0.75, 20.0))
+        val rightView = rightCanvas.uvView() ?: error("the right canvas must have a view in AFTER")
+        assertTrue("the two sides must start on different views", !sameView(leftView, rightView))
+
+        panel.stageRadioButton(SubtractStage.COMPARE).doClick()
+        layoutPanel(panel)
+        awaitCondition("the left view must stay unchanged with sync off after radio clicks") {
+            sameView(leftCanvas.uvView(), leftView)
+        }
+        assertTrue(
+            "the right view must stay unchanged with sync off after radio clicks",
+            sameView(rightCanvas.uvView(), rightView),
+        )
     }
 
     fun testEnteringSubtractFitsLeftImageToPanel() {
@@ -928,16 +1026,29 @@ class KtxSubtractCompareTest : BasePlatformTestCase() {
         val panel = openEqualDifferFixture().panel
         val syncToggle = panel.syncToggle()
         val subtractToggle = panel.subtractToggle()
-        val stageSlider = panel.stageSlider()
+        val stageRadios = SubtractStage.entries.map { panel.stageRadioButton(it) }
         val thresholdSlider = panel.thresholdSlider()
         val thresholdLabel = panel.thresholdValueLabel()
         val swatch = panel.swatchButton()
+
+        val top = topToolbar(panel)
+        val rightToolbar = sideToolbar(panel.rightSidePanel())
+        assertTrue(
+            "the subtract controls must be hosted by the top toolbar",
+            listOf(subtractToggle, thresholdSlider, thresholdLabel, swatch).all { control ->
+                descendants(top).any { it === control }
+            } && stageRadios.all { radio -> descendants(top).any { it === radio } },
+        )
+        assertTrue(
+            "the sync toggle must be hosted by the right side toolbar",
+            descendants(rightToolbar).any { it === syncToggle },
+        )
 
         assertEquals("a fresh panel must start in NORMAL mode", DiffViewMode.NORMAL, panel.diffMode())
         assertTrue("NORMAL must show the sync toggle", syncToggle.isVisible)
         assertTrue("NORMAL must show the subtract toggle", subtractToggle.isVisible)
         assertFalse("NORMAL must keep the subtract toggle unselected", subtractToggle.isSelected)
-        assertFalse("NORMAL must hide the stage slider", stageSlider.isVisible)
+        assertTrue("NORMAL must hide the stage radios", stageRadios.none { it.isVisible })
         assertFalse("NORMAL must hide the threshold slider", thresholdSlider.isVisible)
         assertFalse("NORMAL must hide the threshold label", thresholdLabel.isVisible)
         assertFalse("NORMAL must hide the swatch", swatch.isVisible)
@@ -946,7 +1057,8 @@ class KtxSubtractCompareTest : BasePlatformTestCase() {
         assertEquals("clicking the subtract toggle must enter SUBTRACT", DiffViewMode.SUBTRACT, panel.diffMode())
         assertTrue("SUBTRACT must select the subtract toggle", subtractToggle.isSelected)
         assertFalse("SUBTRACT must hide the sync toggle", syncToggle.isVisible)
-        assertTrue("SUBTRACT must show the stage slider", stageSlider.isVisible)
+        assertTrue("SUBTRACT must show the subtract toggle", subtractToggle.isVisible)
+        assertTrue("SUBTRACT must show the stage radios", stageRadios.all { it.isVisible })
         assertTrue("SUBTRACT must show the threshold slider", thresholdSlider.isVisible)
         assertTrue("SUBTRACT must show the threshold label", thresholdLabel.isVisible)
         assertTrue("SUBTRACT must show the swatch", swatch.isVisible)
@@ -954,11 +1066,177 @@ class KtxSubtractCompareTest : BasePlatformTestCase() {
         subtractToggle.doClick()
         assertEquals("a second click must return to NORMAL", DiffViewMode.NORMAL, panel.diffMode())
         assertFalse("NORMAL must clear the subtract selection", subtractToggle.isSelected)
+        assertTrue("NORMAL must show the subtract toggle again", subtractToggle.isVisible)
         assertTrue("NORMAL must show the sync toggle again", syncToggle.isVisible)
-        assertFalse("NORMAL must hide the stage slider again", stageSlider.isVisible)
+        assertTrue("NORMAL must hide the stage radios again", stageRadios.none { it.isVisible })
         assertFalse("NORMAL must hide the threshold slider again", thresholdSlider.isVisible)
         assertFalse("NORMAL must hide the threshold label again", thresholdLabel.isVisible)
         assertFalse("NORMAL must hide the swatch again", swatch.isVisible)
+    }
+
+    /**
+     * Regression for the user-reported defect: the mode controls used to live in the left side's
+     * toolbar, so the AFTER stage (which hides the whole left side) removed them from the screen
+     * and left no way to switch stage or leave SUBTRACT. They now live in the always-present top
+     * toolbar, so every stage keeps all seven controls visible and the subtract toggle can still
+     * leave SUBTRACT from AFTER.
+     */
+    fun testModeControlsStayInTopToolbarOnAfterStage() {
+        val fixture = openEqualDifferFixture()
+        val panel = fixture.panel
+        panel.setDiffMode(DiffViewMode.SUBTRACT)
+        layoutPanel(panel)
+        val top = topToolbar(panel)
+        val controls = listOf(
+            panel.subtractToggle(),
+            panel.stageRadioButton(SubtractStage.BEFORE),
+            panel.stageRadioButton(SubtractStage.COMPARE),
+            panel.stageRadioButton(SubtractStage.AFTER),
+            panel.thresholdSlider(),
+            panel.thresholdValueLabel(),
+            panel.swatchButton(),
+        )
+        assertTrue("SUBTRACT must show all seven mode controls", controls.all { it.isVisible })
+
+        panel.stageRadioButton(SubtractStage.AFTER).doClick()
+        layoutPanel(panel)
+        assertEquals("clicking Right must select AFTER", SubtractStage.AFTER, panel.subtractStage())
+        assertFalse("AFTER must hide the left side", panel.leftSidePanel().isVisible)
+        assertTrue("AFTER must show the right side", panel.rightSidePanel().isVisible)
+        assertTrue("the top toolbar must stay visible on AFTER", top.isVisible)
+        assertTrue(
+            "the mode controls must stay visible in the top toolbar on AFTER",
+            controls.all { it.isVisible },
+        )
+        assertTrue(
+            "the mode controls must stay hosted by the top toolbar on AFTER",
+            controls.all { control -> descendants(top).any { it === control } },
+        )
+        assertEquals(
+            "the top toolbar must still show the seven mode controls and the back button on AFTER",
+            8,
+            top.components.count { it.isVisible },
+        )
+        for (control in controls) {
+            assertTrue(
+                "mode control ${control.javaClass.simpleName} must have real bounds on AFTER: ${control.bounds}",
+                control.width > 0 && control.height > 0,
+            )
+            assertFalse(
+                "mode control ${control.javaClass.simpleName} must not be inside the hidden left side",
+                SwingUtilities.isDescendingFrom(control, panel.leftSidePanel()),
+            )
+        }
+
+        panel.subtractToggle().doClick()
+        assertEquals(
+            "the subtract toggle must still leave SUBTRACT from the AFTER stage",
+            DiffViewMode.NORMAL,
+            panel.diffMode(),
+        )
+    }
+
+    fun testStageRadiosAreFlatIconOnlyRadios() {
+        val panel = openEqualDifferFixture().panel
+        val expectations = listOf(
+            Triple(SubtractStage.BEFORE, AllIcons.General.ArrowLeft, "left"),
+            Triple(SubtractStage.COMPARE, AllIcons.Actions.Diff, "overlay"),
+            Triple(SubtractStage.AFTER, AllIcons.General.ArrowRight, "right"),
+        )
+        for ((stage, icon, key) in expectations) {
+            val radio = panel.stageRadioButton(stage)
+            assertEquals("the $stage stage must be a KtxRadioButton", KtxRadioButton::class.java, radio.javaClass)
+            assertSame("the $stage radio must show its icon", icon, radio.icon)
+            assertTrue("the $stage radio must be icon-only", radio.text.isEmpty())
+            assertEquals(
+                "the $stage radio tooltip must carry the compare.stage.$key.tooltip label",
+                KtxViewerBundle.message("compare.stage.$key.tooltip"),
+                radio.toolTipText,
+            )
+            assertEquals(
+                "the $stage radio accessible name must carry the compare.stage.$key label",
+                KtxViewerBundle.message("compare.stage.$key"),
+                radio.accessibleContext.accessibleName,
+            )
+            assertFalse(
+                "the $stage radio tooltip must differ from its accessible name label",
+                radio.toolTipText == radio.accessibleContext.accessibleName,
+            )
+            assertFalse("a flat radio must not paint a border", radio.isBorderPainted)
+            assertFalse("a flat radio must not fill its content area", radio.isContentAreaFilled)
+            assertFalse("a flat radio must not take focus", radio.isFocusable)
+            assertFalse("a flat radio must not be opaque", radio.isOpaque)
+            assertFalse("a flat radio must not paint a focus ring", radio.isFocusPainted)
+            assertTrue("a flat radio must track hover", radio.isRolloverEnabled)
+            val preferred = radio.preferredSize
+            assertTrue(
+                "the $stage radio must be square: $preferred",
+                preferred.height > 0 && preferred.width == preferred.height,
+            )
+        }
+    }
+
+    fun testTopToolbarHoldsModeControlsAndBackButton() {
+        val panel = openEqualDifferFixture().panel
+        val top = topToolbar(panel)
+        assertEquals(
+            "the top toolbar must hold the 7 mode controls and the back button",
+            8,
+            top.componentCount,
+        )
+        assertEquals(
+            "the top toolbar left group must list the mode controls in reading order",
+            listOf<Component>(
+                panel.subtractToggle(),
+                panel.stageRadioButton(SubtractStage.BEFORE),
+                panel.stageRadioButton(SubtractStage.COMPARE),
+                panel.stageRadioButton(SubtractStage.AFTER),
+                panel.thresholdSlider(),
+                panel.thresholdValueLabel(),
+                panel.swatchButton(),
+            ),
+            top.components.take(7).toList(),
+        )
+        val back = top.components.last()
+        assertTrue("the last top toolbar control must be a back button", back is JButton)
+        back as JButton
+        assertSame("the top toolbar button must show the back icon", AllIcons.Actions.Back, back.icon)
+        assertTrue("the back button must be icon-only", back.text.isEmpty())
+        assertEquals(
+            "the back button tooltip must carry the compare.back label",
+            KtxViewerBundle.message("compare.back"),
+            back.toolTipText,
+        )
+        assertEquals(
+            "the back button accessible name must carry the compare.back label",
+            KtxViewerBundle.message("compare.back"),
+            back.accessibleContext.accessibleName,
+        )
+
+        val color = DecodedImage.argb(255, 40, 80, 120)
+        val left = addFile("no-top-left.ktx", TestTextures.rgba8(4, 4, IntArray(16) { color }))
+        val right = addFile("no-top-right.ktx", TestTextures.rgba8(4, 4, IntArray(16) { color }))
+        val noBack = KtxDiffPanel(project, left, right, KtxDiffEditorState(), showBackButton = false)
+        tracked += noBack
+        val noBackTop = topToolbar(noBack)
+        assertEquals(
+            "a panel without the back button must still host the 7 mode controls in its top toolbar",
+            7,
+            noBackTop.componentCount,
+        )
+        assertSame(
+            "the no-back top toolbar must start with the subtract toggle",
+            noBack.subtractToggle(),
+            noBackTop.components.first(),
+        )
+        assertTrue(
+            "a panel without the back button must start with its top toolbar",
+            noBack.components.firstOrNull() === noBackTop,
+        )
+        assertTrue(
+            "a panel without the back button must have no back button anywhere",
+            descendants(noBack).none { it is JButton && it.icon === AllIcons.Actions.Back },
+        )
     }
 
     fun testSubtractToggleIsFlatIconOnlyToggle() {
@@ -989,50 +1267,109 @@ class KtxSubtractCompareTest : BasePlatformTestCase() {
         )
     }
 
-    fun testStageSliderDrivesSubtractStageAndReflectsOnPanel() {
+    fun testStageRadiosDriveSubtractStageAndReflectOnPanel() {
         val panel = openEqualDifferFixture().panel
-        val slider = panel.stageSlider()
-        assertEquals(0, slider.minimum)
-        assertEquals(2, slider.maximum)
-        assertEquals(SubtractStage.COMPARE.ordinal, slider.value)
-        assertTrue("the stage slider must snap to ticks", slider.snapToTicks)
+        val before = panel.stageRadioButton(SubtractStage.BEFORE)
+        val overlay = panel.stageRadioButton(SubtractStage.COMPARE)
+        val after = panel.stageRadioButton(SubtractStage.AFTER)
 
         panel.setDiffMode(DiffViewMode.SUBTRACT)
         assertEquals(SubtractStage.COMPARE, panel.subtractStage())
-        assertEquals(SubtractStage.COMPARE.ordinal, slider.value)
+        assertTrue("entering SUBTRACT must select the Overlay radio", overlay.isSelected)
+        assertFalse("only the Overlay radio may be selected", before.isSelected || after.isSelected)
 
-        slider.value = SubtractStage.BEFORE.ordinal
-        assertEquals("moving the stage slider must select BEFORE", SubtractStage.BEFORE, panel.subtractStage())
+        before.doClick()
+        assertEquals("clicking Left must select BEFORE", SubtractStage.BEFORE, panel.subtractStage())
+        assertTrue("the Left radio must reflect BEFORE", before.isSelected)
+        assertFalse("the Overlay radio must be deselected", overlay.isSelected)
+        assertFalse("the Right radio must be deselected", after.isSelected)
         assertTrue("BEFORE must show the left side", panel.leftSidePanel().isVisible)
         assertFalse("BEFORE must hide the right side", panel.rightSidePanel().isVisible)
 
-        slider.value = SubtractStage.AFTER.ordinal
-        assertEquals("moving the stage slider must select AFTER", SubtractStage.AFTER, panel.subtractStage())
+        after.doClick()
+        assertEquals("clicking Right must select AFTER", SubtractStage.AFTER, panel.subtractStage())
+        assertTrue("the Right radio must reflect AFTER", after.isSelected)
+        assertFalse("the Left radio must be deselected", before.isSelected)
+        assertFalse("the Overlay radio must be deselected", overlay.isSelected)
         assertFalse("AFTER must hide the left side", panel.leftSidePanel().isVisible)
         assertTrue("AFTER must show the right side", panel.rightSidePanel().isVisible)
 
-        slider.value = SubtractStage.COMPARE.ordinal
-        assertEquals("moving the stage slider must select COMPARE", SubtractStage.COMPARE, panel.subtractStage())
+        overlay.doClick()
+        assertEquals("clicking Overlay must select COMPARE", SubtractStage.COMPARE, panel.subtractStage())
+        assertTrue("the Overlay radio must reflect COMPARE", overlay.isSelected)
+        assertFalse("the Left radio must be deselected", before.isSelected)
+        assertFalse("the Right radio must be deselected", after.isSelected)
         assertTrue("COMPARE must show the left side", panel.leftSidePanel().isVisible)
         assertFalse("COMPARE must hide the right side", panel.rightSidePanel().isVisible)
 
         panel.setSubtractStage(SubtractStage.BEFORE)
-        assertEquals("programmatic BEFORE must move the slider", SubtractStage.BEFORE.ordinal, slider.value)
+        assertTrue("programmatic BEFORE must select the Left radio", before.isSelected)
+        assertFalse("programmatic BEFORE must deselect the Overlay radio", overlay.isSelected)
         panel.setSubtractStage(SubtractStage.AFTER)
-        assertEquals("programmatic AFTER must move the slider", SubtractStage.AFTER.ordinal, slider.value)
+        assertTrue("programmatic AFTER must select the Right radio", after.isSelected)
+        assertFalse("programmatic AFTER must deselect the Left radio", before.isSelected)
+        panel.setSubtractStage(SubtractStage.COMPARE)
+        assertTrue("programmatic COMPARE must select the Overlay radio", overlay.isSelected)
+        assertFalse("programmatic COMPARE must deselect the Right radio", after.isSelected)
+    }
+
+    fun testClickingActiveStageRadioIsNoOp() {
+        val fixture = openEqualDifferFixture()
+        val panel = fixture.panel
+        panel.setDiffMode(DiffViewMode.SUBTRACT)
+        awaitCondition("the overlay must be computed") { panel.overlayPixelsOrNull() != null }
+        val overlay = panel.stageRadioButton(SubtractStage.COMPARE)
+        assertTrue("entering SUBTRACT must select the Overlay radio", overlay.isSelected)
+        val overlayPixels = panel.overlayPixelsOrNull()!!
+        val leftCanvas = panel.leftCanvas()
+        leftCanvas.setUvView(UvView(0.2, 0.8, 20.0))
+        val viewBefore = leftCanvas.uvView()
+        assertFalse("the pre-click view must not be a centred fit", isFitView(leftCanvas))
+
+        overlay.doClick()
+        spinEventQueue(10)
+
+        assertEquals("an active radio click must not change the stage", SubtractStage.COMPARE, panel.subtractStage())
+        assertTrue("an active radio click must keep the Overlay radio selected", overlay.isSelected)
+        assertSame(
+            "an active radio click must not invalidate the overlay",
+            overlayPixels,
+            panel.overlayPixelsOrNull(),
+        )
+        assertTrue(
+            "an active radio click must not refit the canvas",
+            sameView(viewBefore, leftCanvas.uvView()),
+        )
+
+        // The same no-op contract for an active non-COMPARE stage.
+        val before = panel.stageRadioButton(SubtractStage.BEFORE)
+        before.doClick()
+        assertEquals(SubtractStage.BEFORE, panel.subtractStage())
+        leftCanvas.setUvView(UvView(0.25, 0.75, 18.0))
+        val beforeView = leftCanvas.uvView()
+        before.doClick()
+        spinEventQueue(5)
+        assertEquals("an active BEFORE click must keep the stage", SubtractStage.BEFORE, panel.subtractStage())
+        assertTrue("an active BEFORE click must keep the Left radio selected", before.isSelected)
+        assertTrue(
+            "an active BEFORE click must not refit the canvas",
+            sameView(beforeView, leftCanvas.uvView()),
+        )
     }
 
     fun testEnteringSubtractAlwaysStartsAtCompareStage() {
         val panel = openEqualDifferFixture().panel
         val toggle = panel.subtractToggle()
-        val slider = panel.stageSlider()
+        val overlay = panel.stageRadioButton(SubtractStage.COMPARE)
+        val after = panel.stageRadioButton(SubtractStage.AFTER)
 
         toggle.doClick()
         assertEquals(DiffViewMode.SUBTRACT, panel.diffMode())
         assertEquals("entering SUBTRACT must select COMPARE", SubtractStage.COMPARE, panel.subtractStage())
-        assertEquals("the stage slider must show COMPARE on entry", SubtractStage.COMPARE.ordinal, slider.value)
+        assertTrue("the Overlay radio must show COMPARE on entry", overlay.isSelected)
+        assertFalse("the Right radio must not be selected on entry", after.isSelected)
 
-        slider.value = SubtractStage.AFTER.ordinal
+        after.doClick()
         assertEquals(SubtractStage.AFTER, panel.subtractStage())
 
         toggle.doClick()
@@ -1042,7 +1379,8 @@ class KtxSubtractCompareTest : BasePlatformTestCase() {
         toggle.doClick()
         assertEquals(DiffViewMode.SUBTRACT, panel.diffMode())
         assertEquals("re-entering SUBTRACT must reset AFTER to COMPARE", SubtractStage.COMPARE, panel.subtractStage())
-        assertEquals("the stage slider must reset to COMPARE", SubtractStage.COMPARE.ordinal, slider.value)
+        assertTrue("the Overlay radio must reset to COMPARE", overlay.isSelected)
+        assertFalse("the Right radio must be deselected", after.isSelected)
     }
 
     fun testThresholdSliderChangesMaskAndLabel() {
@@ -1053,7 +1391,8 @@ class KtxSubtractCompareTest : BasePlatformTestCase() {
         val slider = panel.thresholdSlider()
         val label = panel.thresholdValueLabel()
         assertEquals(0, slider.minimum)
-        assertEquals(100, slider.maximum)
+        assertEquals(10, slider.maximum)
+        assertEquals(OverlayMath.MAX_THRESHOLD_PERCENT, slider.maximum)
         assertEquals(OverlayMath.DEFAULT_THRESHOLD_PERCENT, slider.value)
         assertEquals(KtxViewerBundle.message("compare.threshold.value", 0), label.text)
         assertEquals(
@@ -1062,26 +1401,31 @@ class KtxSubtractCompareTest : BasePlatformTestCase() {
             slider.toolTipText,
         )
 
-        slider.value = 100
-        assertEquals("the threshold slider must drive the threshold", 100, panel.thresholdPercent())
+        slider.value = 10
+        assertEquals("the threshold slider must drive the threshold", 10, panel.thresholdPercent())
         assertEquals(
             "the threshold label must follow the slider",
-            KtxViewerBundle.message("compare.threshold.value", 100),
+            KtxViewerBundle.message("compare.threshold.value", 10),
             label.text,
         )
         val match = panel.matchColorArgb()
-        val expectedFull = OverlaySource(panel.leftImageOrNull()!!, panel.rightImageOrNull()!!)
-            .render(OverlayMath.thresholdFromPercent(100), match)
-        awaitCondition("100% must mask every texel") {
-            panel.overlayPixelsOrNull()?.contentEquals(expectedFull) == true
+        val expectedTen = OverlaySource(panel.leftImageOrNull()!!, panel.rightImageOrNull()!!)
+            .render(OverlayMath.thresholdFromPercent(10), match)
+        awaitCondition("10% must render the expected mask") {
+            panel.overlayPixelsOrNull()?.contentEquals(expectedTen) == true
         }
-        val full = panel.overlayPixelsOrNull()!!
-        for (i in full.indices) {
+        val ten = panel.overlayPixelsOrNull()!!
+        for (i in ten.indices) {
             val afterPixel = if (i % 4 == 0) fixture.leftColor else fixture.rightDiffColor
+            val expectedPixel = if (i % 4 == 0) {
+                OverlayMath.compositeSourceOver(match, afterPixel)
+            } else {
+                afterPixel
+            }
             assertEquals(
-                "100% must composite texel $i with the match colour",
-                OverlayMath.compositeSourceOver(match, afterPixel),
-                full[i],
+                "10% must cover equal texels and keep far-differing texel $i",
+                expectedPixel,
+                ten[i],
             )
         }
 
@@ -1098,16 +1442,27 @@ class KtxSubtractCompareTest : BasePlatformTestCase() {
             panel.overlayPixelsOrNull()?.contentEquals(expectedStrict) == true
         }
 
-        panel.setThresholdPercent(50)
-        assertEquals("programmatic threshold must move the slider", 50, slider.value)
+        panel.setThresholdPercent(7)
+        assertEquals("programmatic threshold must move the slider", 7, slider.value)
         assertEquals(
             "programmatic threshold must update the label",
-            KtxViewerBundle.message("compare.threshold.value", 50),
+            KtxViewerBundle.message("compare.threshold.value", 7),
             label.text,
         )
+
+        panel.setThresholdPercent(11)
+        assertEquals("11 must be coerced to the 10 % maximum", 10, panel.thresholdPercent())
+        assertEquals("coerced threshold must move the slider", 10, slider.value)
+        assertEquals(
+            "coerced threshold must update the label",
+            KtxViewerBundle.message("compare.threshold.value", 10),
+            label.text,
+        )
+        panel.setThresholdPercent(100)
+        assertEquals("100 must be coerced to the 10 % maximum", 10, panel.thresholdPercent())
     }
 
-    fun testSwatchClickUsesPickColorSeam() {
+    fun testSwatchOpensColorChooserSeamWithLivePreview() {
         val fixture = openEqualDifferFixture()
         val panel = fixture.panel
         panel.setDiffMode(DiffViewMode.SUBTRACT)
@@ -1118,41 +1473,103 @@ class KtxSubtractCompareTest : BasePlatformTestCase() {
             OverlayMath.DEFAULT_MATCH_COLOR_ARGB, initial)
         assertEquals("the swatch must start with the default match colour", Color(initial, true), swatch.color)
 
-        var parentSeen: Component? = null
+        var anchorSeen: Component? = null
         var currentSeen: Color? = null
-        var picked: Color? = null
-        panel.pickColor = { parent, current ->
-            parentSeen = parent
+        var onChangeSeen: ((Int) -> Unit)? = null
+        var opens = 0
+        panel.openColorChooser = { anchor, current, onChange ->
+            opens++
+            anchorSeen = anchor
             currentSeen = current
-            picked
+            onChangeSeen = onChange
         }
 
         swatch.doClick()
-        assertSame("the colour chooser must be anchored at the swatch", swatch, parentSeen)
-        assertEquals("the colour chooser must receive the current match colour", Color(initial, true), currentSeen)
-        assertEquals("a cancelled chooser must keep the match colour", initial, panel.matchColorArgb())
-        assertEquals("a cancelled chooser must keep the swatch colour", Color(initial, true), swatch.color)
+        assertEquals("the swatch click must open the colour chooser seam", 1, opens)
+        assertSame("the colour chooser must be anchored at the swatch", swatch, anchorSeen)
+        assertEquals(
+            "the colour chooser must receive the current match colour with alpha",
+            Color(initial, true),
+            currentSeen,
+        )
+        assertNotNull("the colour chooser must receive the live-change callback", onChangeSeen)
 
-        val newColor = Color(10, 200, 30)
-        picked = newColor
-        parentSeen = null
-        currentSeen = null
-        swatch.doClick()
-        assertSame("the second chooser must be anchored at the swatch", swatch, parentSeen)
-        assertEquals("the second chooser must receive the current match colour", Color(initial, true), currentSeen)
-        assertEquals("the picked colour must become the match colour", newColor.rgb, panel.matchColorArgb())
-        assertEquals("the swatch must show the picked colour", newColor, swatch.color)
+        val first = (0x40 shl 24) or (17 shl 16) or (34 shl 8) or 51
+        val second = (0x40 shl 24) or (200 shl 16) or (10 shl 8) or 30
+        onChangeSeen!!(first)
+        assertEquals("the first live change must update the match colour", first, panel.matchColorArgb())
+        assertEquals("the swatch must follow the live colour", Color(first, true), swatch.color)
+        onChangeSeen!!(second)
+        assertEquals("the last live change must win", second, panel.matchColorArgb())
+        assertEquals("the swatch must show the last live colour", Color(second, true), swatch.color)
 
         val expected = OverlaySource(panel.leftImageOrNull()!!, panel.rightImageOrNull()!!)
-            .render(OverlayMath.thresholdFromPercent(panel.thresholdPercent()), newColor.rgb)
-        awaitCondition("the overlay must be rerendered with the picked colour") {
+            .render(OverlayMath.thresholdFromPercent(panel.thresholdPercent()), second)
+        awaitCondition("the overlay must rerender with the live colour") {
             panel.overlayPixelsOrNull()?.contentEquals(expected) == true
         }
-        assertEquals(
-            "an equal texel must be composited with the picked match colour",
-            OverlayMath.compositeSourceOver(newColor.rgb, fixture.leftColor),
-            panel.overlayPixelsOrNull()!![0],
-        )
+        for (i in expected.indices) {
+            val expectedPixel = if (i % 4 == 0) {
+                OverlayMath.compositeSourceOver(second, fixture.leftColor)
+            } else {
+                fixture.rightDiffColor
+            }
+            assertEquals(
+                "texel $i must reflect the live match colour",
+                expectedPixel,
+                panel.overlayPixelsOrNull()!![i],
+            )
+        }
+
+        val direct = (0x40 shl 24) or 0x112233
+        panel.setMatchColor(direct)
+        assertEquals("the programmatic setter must keep alpha", direct, panel.matchColorArgb())
+        assertEquals("the swatch must show the programmatic colour", Color(direct, true), swatch.color)
+        val expectedDirect = OverlaySource(panel.leftImageOrNull()!!, panel.rightImageOrNull()!!)
+            .render(OverlayMath.thresholdFromPercent(panel.thresholdPercent()), direct)
+        awaitCondition("the overlay must rerender for the programmatic colour") {
+            panel.overlayPixelsOrNull()?.contentEquals(expectedDirect) == true
+        }
+
+        panel.dispose()
+        assertNull("dispose must clear the colour chooser seam", panel.openColorChooser)
+        assertEquals("dispose must keep the last match colour", direct, panel.matchColorArgb())
+        onChangeSeen!!(0x7F010203)
+        assertEquals("a disposed panel must ignore live colour changes", direct, panel.matchColorArgb())
+    }
+
+    fun testDefaultColorChooserPopupReplacedOnReclickAndCanceledOnDispose() {
+        val fixture = openEqualDifferFixture()
+        val panel = fixture.panel
+        panel.setDiffMode(DiffViewMode.SUBTRACT)
+        val swatch = panel.swatchButton()
+
+        val popups = mutableListOf<FakePopup>()
+        panel.createColorPopup = { _, _, _ ->
+            val fake = FakePopup()
+            popups += fake
+            fake.popup
+        }
+
+        swatch.doClick()
+        assertEquals("the swatch click must create one popup", 1, popups.size)
+        assertNotNull("the created popup must be stored as the active popup", panel.colorPopupOrNull())
+        assertFalse("a fresh popup must not be canceled", popups[0].canceled)
+
+        swatch.doClick()
+        assertEquals("the second click must create a new popup", 2, popups.size)
+        assertTrue("the previous popup must be canceled before opening the new one", popups[0].canceled)
+        assertFalse("the new popup must stay open", popups[1].canceled)
+        assertSame("the active popup must be the last created one", popups[1].popup, panel.colorPopupOrNull())
+
+        panel.dispose()
+        assertTrue("dispose must cancel the active popup", popups[1].canceled)
+        assertNull("dispose must clear the active popup", panel.colorPopupOrNull())
+        assertNull("dispose must clear the popup factory seam", panel.createColorPopup)
+        assertNull("dispose must clear the colour chooser seam", panel.openColorChooser)
+
+        swatch.doClick()
+        assertEquals("a disposed panel must not create new popups", 2, popups.size)
     }
 
     fun testSwatchAndSyncVisibilityFollowMode() {
@@ -1160,10 +1577,12 @@ class KtxSubtractCompareTest : BasePlatformTestCase() {
         val sync = panel.syncToggle()
         val subtract = panel.subtractToggle()
         val swatch = panel.swatchButton()
+        val stageRadios = SubtractStage.entries.map { panel.stageRadioButton(it) }
 
         assertTrue("NORMAL must show the sync toggle", sync.isVisible)
         assertTrue("NORMAL must show the subtract toggle", subtract.isVisible)
         assertFalse("NORMAL must hide the swatch", swatch.isVisible)
+        assertTrue("NORMAL must hide the stage radios", stageRadios.none { it.isVisible })
         assertFalse("NORMAL must leave the subtract toggle unselected", subtract.isSelected)
 
         panel.setDiffMode(DiffViewMode.SUBTRACT)
@@ -1171,62 +1590,86 @@ class KtxSubtractCompareTest : BasePlatformTestCase() {
         assertTrue("SUBTRACT must keep the subtract toggle visible", subtract.isVisible)
         assertTrue("SUBTRACT must select the subtract toggle", subtract.isSelected)
         assertTrue("SUBTRACT must show the swatch", swatch.isVisible)
+        assertTrue("SUBTRACT must show the stage radios", stageRadios.all { it.isVisible })
 
         panel.setDiffMode(DiffViewMode.NORMAL)
         assertTrue("NORMAL must show the sync toggle again", sync.isVisible)
         assertTrue("NORMAL must keep the subtract toggle visible", subtract.isVisible)
         assertFalse("NORMAL must clear the subtract selection", subtract.isSelected)
         assertFalse("NORMAL must hide the swatch again", swatch.isVisible)
+        assertTrue("NORMAL must hide the stage radios again", stageRadios.none { it.isVisible })
     }
 
-    fun testNarrowSubtractToolbarWrapsRightActionsAndSkipsHiddenSync() {
+    fun testNarrowTopToolbarWrapsModeControls() {
         val fixture = openEqualDifferFixture()
         val panel = fixture.panel
         panel.setDiffMode(DiffViewMode.SUBTRACT)
         layoutPanel(panel)
-        val toolbar = panel.components.firstOrNull() as? Container
-            ?: error("the diff panel must start with a toolbar container")
+        val top = topToolbar(panel)
         val subtractToggle = panel.subtractToggle()
-        val stageSlider = panel.stageSlider()
+        val stageRadios = SubtractStage.entries.map { panel.stageRadioButton(it) }
         val thresholdSlider = panel.thresholdSlider()
         val thresholdLabel = panel.thresholdValueLabel()
         val swatch = panel.swatchButton()
-        val back = toolbar.components.filterIsInstance<JButton>()
-            .single { it.icon === AllIcons.Actions.Back }
         val sync = panel.syncToggle()
+        val subtractControls = listOf(subtractToggle, thresholdSlider, thresholdLabel, swatch)
         assertFalse("SUBTRACT must hide the sync toggle", sync.isVisible)
-        assertTrue("SUBTRACT must show the right actions", swatch.isVisible && back.isVisible)
+        assertTrue(
+            "SUBTRACT must show the subtract controls",
+            subtractControls.all { it.isVisible } && stageRadios.all { it.isVisible },
+        )
+        assertTrue(
+            "the subtract controls must be hosted by the top toolbar",
+            (subtractControls + stageRadios).all { control -> descendants(top).any { it === control } },
+        )
+        assertEquals(
+            "the top toolbar must hold the 7 mode controls and the back button",
+            8,
+            top.componentCount,
+        )
+        assertEquals(
+            "the right side toolbar must hold the 15 base slots and the leading sync toggle",
+            16,
+            sideToolbar(panel.rightSidePanel()).componentCount,
+        )
 
-        panel.setSize(JBUI.scale(420), JBUI.scale(600))
+        panel.setSize(JBUI.scale(260), JBUI.scale(600))
         layoutRecursively(panel)
         spinEventQueue(5)
 
-        val leftGroup = listOf(subtractToggle, stageSlider, thresholdSlider, thresholdLabel)
-            .filter { it.isVisible }
-        assertEquals("all left-group controls must be visible in SUBTRACT", 4, leftGroup.size)
-        val leftBottom = leftGroup.maxOf { it.bounds.y + it.bounds.height }
-        for (action in listOf(swatch, back)) {
+        val leftGroup = top.components.take(7).filter { it.isVisible }
+        assertTrue(
+            "the narrow top toolbar must keep the subtract controls in its left group",
+            subtractControls.all { it in leftGroup } && stageRadios.all { it in leftGroup },
+        )
+        val rows = leftGroup.map { it.bounds.y }.distinct()
+        assertTrue(
+            "the narrow top toolbar left group must wrap over several rows: ${leftGroup.map { it.bounds }}",
+            rows.size > 1,
+        )
+        val visibleToolbar = top.components.filter { it.isVisible }
+        assertNoOverlaps(visibleToolbar, "narrow top toolbar")
+        for (component in visibleToolbar) {
             assertTrue(
-                "the narrow subtract toolbar must place the actions below the left group: " +
-                    "${action.bounds} vs left bottom $leftBottom",
-                action.bounds.y >= leftBottom,
+                "top toolbar control must stay inside the toolbar width: ${component.bounds} vs ${top.width}",
+                component.bounds.x >= 0 && component.bounds.x + component.bounds.width <= top.width,
             )
-            for (control in leftGroup) {
-                assertFalse(
-                    "the wrapped action must not overlap ${control.javaClass.simpleName}: " +
-                        "${action.bounds} vs ${control.bounds}",
-                    Rectangle(action.bounds).intersects(Rectangle(control.bounds)),
-                )
-            }
             assertTrue(
-                "the wrapped action row must fit inside the toolbar height: ${action.bounds} vs ${toolbar.height}",
-                action.bounds.y + action.bounds.height <= toolbar.height,
+                "top toolbar control must stay inside the toolbar height: ${component.bounds} vs ${top.height}",
+                component.bounds.y + component.bounds.height <= top.height,
             )
         }
         assertEquals(
-            "the hidden sync toggle must not leave a hole at the start of the left group",
-            toolbar.insets.left,
-            subtractToggle.bounds.x,
+            "the hidden controls must not leave a hole at the start of the left group",
+            top.insets.left,
+            leftGroup.first().bounds.x,
+        )
+        val back = top.components.last()
+        val leftBottom = leftGroup.maxOf { it.bounds.y + it.bounds.height }
+        assertTrue(
+            "the narrow toolbar must place the back button below the mode controls: " +
+                "${back.bounds} vs left bottom $leftBottom",
+            back.bounds.y > leftBottom,
         )
     }
 
@@ -1326,6 +1769,38 @@ class KtxSubtractCompareTest : BasePlatformTestCase() {
         return colors
     }
 
+    /** Minimal [JBPopup] stand-in: records [JBPopup.cancel] and ignores every other call. */
+    private class FakePopup {
+        var canceled = false
+        val popup: JBPopup = Proxy.newProxyInstance(
+            JBPopup::class.java.classLoader,
+            arrayOf(JBPopup::class.java),
+        ) { proxy, method, _ ->
+            when (method.name) {
+                "cancel" -> {
+                    canceled = true
+                    null
+                }
+                "toString" -> "FakePopup"
+                "hashCode" -> System.identityHashCode(proxy)
+                "equals" -> false
+                else -> defaultValue(method.returnType)
+            }
+        } as JBPopup
+
+        private fun defaultValue(type: Class<*>): Any? = when (type) {
+            java.lang.Boolean.TYPE -> false
+            java.lang.Byte.TYPE -> 0.toByte()
+            java.lang.Short.TYPE -> 0.toShort()
+            java.lang.Integer.TYPE -> 0
+            java.lang.Long.TYPE -> 0L
+            java.lang.Float.TYPE -> 0f
+            java.lang.Double.TYPE -> 0.0
+            java.lang.Character.TYPE -> '\u0000'
+            else -> null
+        }
+    }
+
     private class EqualDifferFixture(
         val panel: KtxDiffPanel,
         val leftColor: Int,
@@ -1415,6 +1890,29 @@ class KtxSubtractCompareTest : BasePlatformTestCase() {
         component.doLayout()
         if (component is Container) {
             for (child in component.components) layoutRecursively(child)
+        }
+    }
+
+    private fun sideToolbar(side: KtxDiffSidePanel): Container =
+        side.components.firstOrNull() as? Container
+            ?: error("the side panel must start with a toolbar container")
+
+    private fun topToolbarOrNull(panel: KtxDiffPanel): Container? =
+        (panel.components.firstOrNull() as? Container)?.takeIf { it.layout is KtxToolbarLayout }
+
+    private fun topToolbar(panel: KtxDiffPanel): Container =
+        topToolbarOrNull(panel) ?: error("the compare panel must have a top toolbar")
+
+    private fun assertNoOverlaps(components: List<Component>, label: String) {
+        for (i in components.indices) {
+            for (j in i + 1 until components.size) {
+                val a = components[i].bounds
+                val b = components[j].bounds
+                assertFalse(
+                    "$label: components $i ($a) and $j ($b) overlap",
+                    Rectangle(a).intersects(Rectangle(b)),
+                )
+            }
         }
     }
 

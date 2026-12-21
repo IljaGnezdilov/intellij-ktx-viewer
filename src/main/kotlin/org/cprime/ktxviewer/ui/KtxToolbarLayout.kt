@@ -12,18 +12,18 @@ import kotlin.math.max
  *
  * While the left group and the actions fit, they share one row: the left group at the left edge
  * and the actions pinned to the right edge of the toolbar. When the toolbar gets too narrow, the
- * actions move below the left group and wrap over as many rows as needed. A plain `FlowLayout`
- * cannot do that: it always reports a single row, so the preferred height goes stale and the
- * wrapped rows get clipped. A `BorderLayout` with WEST/EAST children cannot do it either: it
- * never shrinks or wraps a side, so the two groups overlap as soon as their combined preferred
- * width exceeds the panel width.
+ * left group wraps over several rows at the left edge and the actions wrap over as many rows as
+ * needed below all of them. A plain `FlowLayout` cannot do that: it always reports a single row,
+ * so the preferred height goes stale and the wrapped rows get clipped. A `BorderLayout` with
+ * WEST/EAST children cannot do it either: it never shrinks or wraps a side, so the two groups
+ * overlap as soon as their combined preferred width exceeds the panel width.
  *
  * The first [leftCount] component slots belong to the left group; the rest are actions.
  * Ported from `XlsHeaderLayout` in xls-plugin (without the left-aligned action mode).
  */
 class KtxToolbarLayout(
     private val leftCount: Int,
-    private val hgap: Int = JBUI.scale(4),
+    private val hgap: Int = JBUI.scale(2),
     private val groupGap: Int = JBUI.scale(12),
     private val vgap: Int = JBUI.scale(4),
 ) : LayoutManager {
@@ -51,8 +51,9 @@ class KtxToolbarLayout(
         val rightWidth = rowWidth(right)
         val leftHeight = rowHeight(left)
         val rightHeight = rowHeight(right)
+        val leftRows = wrap(left, available)
 
-        if (available == Int.MAX_VALUE || leftWidth + groupGap + rightWidth <= available) {
+        if (leftRows.size <= 1 && (available == Int.MAX_VALUE || leftWidth + groupGap + rightWidth <= available)) {
             val height = max(leftHeight, rightHeight)
             if (apply) {
                 val rightX = width - insets.right - rightWidth
@@ -65,18 +66,18 @@ class KtxToolbarLayout(
             )
         }
 
-        val rows = wrap(right, available)
-        var height = leftHeight
-        for (row in rows) height += vgap + row.height
+        val rows = leftRows + wrap(right, available)
+        var height = 0
+        for (row in rows) height += row.height
+        if (rows.size > 1) height += vgap * (rows.size - 1)
         if (apply) {
-            placeRow(left, insets.left, insets.top, leftHeight)
-            var y = insets.top + leftHeight + vgap
+            var y = insets.top
             for (row in rows) {
                 placeRow(row.components, insets.left, y, row.height)
                 y += row.height + vgap
             }
         }
-        val contentWidth = max(leftWidth, rows.maxOfOrNull { it.width } ?: 0)
+        val contentWidth = rows.maxOfOrNull { it.width } ?: 0
         return Dimension(
             contentWidth + insets.left + insets.right,
             height + insets.top + insets.bottom,

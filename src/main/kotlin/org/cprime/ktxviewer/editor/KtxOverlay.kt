@@ -17,10 +17,16 @@ internal object OverlayMath {
 
     const val DEFAULT_THRESHOLD_PERCENT: Int = 0
 
+    /** Upper bound of the UI threshold scale, in percent. */
+    const val MAX_THRESHOLD_PERCENT: Int = 10
+
     /** ARGB: R=255, G=240, B=190, A=128. */
     const val DEFAULT_MATCH_COLOR_ARGB: Int = (0x80 shl 24) or (0xFF shl 16) or (0xF0 shl 8) or 0xBE
 
-    /** Maps a 0..100 % threshold to 0..255: `(percent.coerceIn(0, 100) * 255 + 50) / 100`. */
+    /**
+     * Maps a 0..100 % threshold to 0..255: `(percent.coerceIn(0, 100) * 255 + 50) / 100`. The UI
+     * scale is capped at [MAX_THRESHOLD_PERCENT]; this function stays general for callers/tests.
+     */
     fun thresholdFromPercent(percent: Int): Int = (percent.coerceIn(0, 100) * 255 + 50) / 100
 
     private val channelShifts = intArrayOf(0, 8, 16, 24)

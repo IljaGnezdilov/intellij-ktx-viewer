@@ -12,7 +12,8 @@ import kotlin.test.assertTrue
 
 /**
  * Geometry of [KtxToolbarLayout]: one row while the groups fit with the actions pinned to the
- * right edge, and a left-aligned wrap of the actions below the left group as the toolbar narrows.
+ * right edge, and a left-aligned wrap of the left group and the actions below it as the toolbar
+ * narrows.
  */
 class KtxToolbarLayoutTest {
 
@@ -163,6 +164,92 @@ class KtxToolbarLayoutTest {
             label(35, 20),
         )
         val toolbar = toolbar(leftCount = 2, components = components, width = 400)
+
+        for (width in 200..1000 step 25) {
+            toolbar.setSize(width, 300)
+            toolbar.doLayout()
+            assertNoOverlaps(components, "width=$width")
+        }
+    }
+
+    @Test
+    fun `left group wider than the toolbar wraps at the left edge`() {
+        val left1 = label(60, 20)
+        val left2 = label(60, 20)
+        val left3 = label(60, 20)
+        val action = label(40, 20)
+        val components = listOf(left1, left2, left3, action)
+        // leftWidth 188 > 130: the left group must wrap into [60, 60] and [60].
+        val toolbar = toolbar(leftCount = 3, components = components, width = 130)
+
+        toolbar.doLayout()
+
+        assertEquals(Rectangle(0, 0, 60, 20), left1.bounds)
+        assertEquals(Rectangle(64, 0, 60, 20), left2.bounds)
+        assertEquals(Rectangle(0, 24, 60, 20), left3.bounds)
+        assertEquals(toolbar.insets.left, left1.x)
+        assertEquals(toolbar.insets.left, left3.x, "the wrapped left row must stay at the left edge")
+        assertTrue(left3.y > left1.y, "the second left row must sit below the first")
+        assertNoOverlaps(components, "left wrap")
+    }
+
+    @Test
+    fun `actions sit below every row of the wrapped left group`() {
+        val left1 = label(60, 20)
+        val left2 = label(60, 20)
+        val left3 = label(60, 20)
+        val action1 = label(50, 20)
+        val action2 = label(50, 20)
+        val components = listOf(left1, left2, left3, action1, action2)
+        val toolbar = toolbar(leftCount = 3, components = components, width = 130)
+
+        toolbar.doLayout()
+
+        val leftMaxY = maxOf(left1.y + left1.height, left2.y + left2.height, left3.y + left3.height)
+        val actionsMinY = minOf(action1.y, action2.y)
+        assertTrue(
+            actionsMinY > leftMaxY,
+            "wrapped actions must sit below all rows of the left group: " +
+                "actions start at y=$actionsMinY, left group ends at y=$leftMaxY",
+        )
+        assertEquals(Rectangle(0, 48, 50, 20), action1.bounds)
+        assertEquals(Rectangle(54, 48, 50, 20), action2.bounds)
+        assertNoOverlaps(components, "actions below left wrap")
+    }
+
+    @Test
+    fun `preferred height grows when the left group wraps`() {
+        val toolbar = toolbar(
+            leftCount = 2,
+            components = listOf(label(80, 20), label(80, 20), label(40, 20)),
+            width = 250,
+        )
+        fun heightAt(width: Int): Int {
+            toolbar.setSize(width, 300)
+            return toolbar.layout.preferredLayoutSize(toolbar).height
+        }
+
+        // 164 + 12 + 40 = 216 fits on one row; at 150 the left group takes two rows.
+        val wide = heightAt(250)
+        val wrapped = heightAt(150)
+        assertEquals(20, wide)
+        assertEquals(68, wrapped)
+        assertTrue(wrapped > wide, "the height must grow when the left group wraps: $wide -> $wrapped")
+    }
+
+    @Test
+    fun `no components overlap at any width with a wide left group`() {
+        val components = listOf(
+            label(120, 20),
+            label(90, 22),
+            label(70, 18),
+            label(45, 20),
+            label(60, 24),
+            label(25, 18),
+            label(70, 26),
+            label(35, 20),
+        )
+        val toolbar = toolbar(leftCount = 3, components = components, width = 400)
 
         for (width in 200..1000 step 25) {
             toolbar.setSize(width, 300)

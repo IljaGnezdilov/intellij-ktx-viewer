@@ -47,9 +47,9 @@ import javax.swing.UIManager
 import kotlin.math.roundToInt
 
 /**
- * The main view: a toolbar with mip/layer/face/slice and channel selection, the image canvas and
- * the metadata panel. Decoding runs on a background thread and decoded levels are cached.
- * Comparison of two textures lives in its own tab ([KtxDiffPanel]).
+ * The main view: a toolbar with mip/layer/face/slice and channel selection plus the zoom block,
+ * the image canvas and the metadata panel. Decoding runs on a background thread and decoded levels
+ * are cached. Comparison of two textures lives in its own tab ([KtxDiffPanel]).
  */
 class KtxEditorPanel(
     private val project: Project,
@@ -101,8 +101,10 @@ class KtxEditorPanel(
     // ------------------------------------------------------------------ UI construction
 
     private fun createToolbar(): JComponent {
-        // leftCount = 10 is the number of left slots, including the hidden layer/face/slice pairs.
-        val panel = JPanel(KtxToolbarLayout(leftCount = 10))
+        // leftCount = 15: the ten base slots (mip label/combo, hidden layer/face/slice pairs,
+        // channel label/combo) followed by the five zoom slots (ZoomIn, zoom label, ZoomOut, Fit,
+        // 1:1) in the left group; Export and Reload are right-pinned actions.
+        val panel = JPanel(KtxToolbarLayout(leftCount = 15))
         panel.border = JBUI.Borders.empty(4, 6)
 
         panel.add(JBLabel(KtxViewerBundle.message("toolbar.mip")))
@@ -142,16 +144,16 @@ class KtxEditorPanel(
         panel.add(channelCombo)
 
         panel.add(
-            KtxToolbar.iconButton(AllIcons.General.ZoomOut, KtxViewerBundle.message("toolbar.zoomOut")) {
-                canvas.zoomOut()
+            KtxToolbar.iconButton(AllIcons.General.ZoomIn, KtxViewerBundle.message("toolbar.zoomIn")) {
+                canvas.zoomIn()
             },
         )
         zoomLabel.horizontalAlignment = SwingConstants.CENTER
-        zoomLabel.preferredSize = Dimension(JBUI.scale(56), zoomLabel.preferredSize.height)
+        zoomLabel.preferredSize = Dimension(JBUI.scale(44), zoomLabel.preferredSize.height)
         panel.add(zoomLabel)
         panel.add(
-            KtxToolbar.iconButton(AllIcons.General.ZoomIn, KtxViewerBundle.message("toolbar.zoomIn")) {
-                canvas.zoomIn()
+            KtxToolbar.iconButton(AllIcons.General.ZoomOut, KtxViewerBundle.message("toolbar.zoomOut")) {
+                canvas.zoomOut()
             },
         )
         panel.add(

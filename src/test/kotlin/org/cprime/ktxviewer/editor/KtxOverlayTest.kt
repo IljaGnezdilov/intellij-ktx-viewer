@@ -37,6 +37,12 @@ class KtxOverlayTest {
     }
 
     @Test
+    fun uiThresholdScaleIsCappedAtTenPercent() {
+        assertEquals(10, OverlayMath.MAX_THRESHOLD_PERCENT)
+        assertEquals(26, OverlayMath.thresholdFromPercent(OverlayMath.MAX_THRESHOLD_PERCENT))
+    }
+
+    @Test
     fun compositeSourceOverBlendsOpaqueAndRespectsAlpha() {
         val dst = argb(128, 10, 20, 30)
         // Transparent source: exactly dst.

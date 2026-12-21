@@ -52,11 +52,18 @@ internal data class SideSelection(
  * load/parse/decode and LRU cache (128 MiB) of decoded images. The side reads and parses its own
  * [file]; nothing is shared with the other side. Reading, parsing and decoding run on background
  * tasks, so the EDT is never blocked.
+ *
+ * The toolbar is one [KtxToolbarLayout] with `leftCount = 15 + toolbarLeading.size`: the base
+ * controls (mip, hidden layer/face/slice pairs, channel), the zoom block (ZoomIn, zoom label,
+ * ZoomOut, Fit, 1:1) and [toolbarLeading] are the left group, with [toolbarLeading] placed ahead
+ * of the mip block; there are no right-pinned actions on a side toolbar. The seam defaults to an
+ * empty list.
  */
 internal class KtxDiffSidePanel(
     private val project: Project,
     private val file: VirtualFile,
     initial: SideSelection = SideSelection(),
+    private val toolbarLeading: List<JComponent> = emptyList(),
 ) : JPanel(BorderLayout()), Disposable {
 
     @Volatile
@@ -125,8 +132,10 @@ internal class KtxDiffSidePanel(
         }
     }
 
+    private val toolbarPanel = createToolbar()
+
     init {
-        add(createToolbar(), BorderLayout.NORTH)
+        add(toolbarPanel, BorderLayout.NORTH)
         add(createCards(), BorderLayout.CENTER)
     }
 
@@ -290,12 +299,27 @@ internal class KtxDiffSidePanel(
         failureCallback = callback
     }
 
+    /**
+     * Re-lays out the toolbar after a leading control ([toolbarLeading]) changed visibility: the
+     * panel calls this from its mode update when it hides or shows the sync toggle, so the rest of
+     * the left group closes the gap instead of keeping an empty slot. No other caller changes the
+     * visibility of a leading control.
+     */
+    internal fun revalidateLeadingToolbar() {
+        toolbarPanel.revalidate()
+        toolbarPanel.repaint()
+    }
+
     // ------------------------------------------------------------------ UI construction
 
     private fun createToolbar(): JComponent {
-        // leftCount = 10 is the number of left slots, including the hidden layer/face/slice pairs.
-        val panel = JPanel(KtxToolbarLayout(leftCount = 10))
+        // leftCount = 15 + leading: the ten base slots (mip label/combo, hidden layer/face/slice
+        // pairs, channel label/combo), the five zoom slots (ZoomIn, zoom label, ZoomOut, Fit, 1:1)
+        // and toolbarLeading form the left group; the leading controls sit ahead of the mip block.
+        val panel = JPanel(KtxToolbarLayout(leftCount = 15 + toolbarLeading.size))
         panel.border = JBUI.Borders.empty(4, 6)
+
+        for (leading in toolbarLeading) panel.add(leading)
 
         panel.add(JBLabel(KtxViewerBundle.message("toolbar.mip")))
         mipCombo.isFocusable = false
@@ -339,16 +363,16 @@ internal class KtxDiffSidePanel(
         panel.add(channelCombo)
 
         panel.add(
-            KtxToolbar.iconButton(AllIcons.General.ZoomOut, KtxViewerBundle.message("toolbar.zoomOut")) {
-                canvas.zoomOut()
+            KtxToolbar.iconButton(AllIcons.General.ZoomIn, KtxViewerBundle.message("toolbar.zoomIn")) {
+                canvas.zoomIn()
             },
         )
         zoomLabel.horizontalAlignment = SwingConstants.CENTER
-        zoomLabel.preferredSize = Dimension(JBUI.scale(56), zoomLabel.preferredSize.height)
+        zoomLabel.preferredSize = Dimension(JBUI.scale(44), zoomLabel.preferredSize.height)
         panel.add(zoomLabel)
         panel.add(
-            KtxToolbar.iconButton(AllIcons.General.ZoomIn, KtxViewerBundle.message("toolbar.zoomIn")) {
-                canvas.zoomIn()
+            KtxToolbar.iconButton(AllIcons.General.ZoomOut, KtxViewerBundle.message("toolbar.zoomOut")) {
+                canvas.zoomOut()
             },
         )
         panel.add(
@@ -361,7 +385,6 @@ internal class KtxDiffSidePanel(
                 canvas.actualSize()
             },
         )
-
         return panel
     }
 
