@@ -12,7 +12,7 @@ plugins {
 }
 
 group = "org.cprime"
-version = "1.0.0"
+version = "1.0.1"
 
 /**
  * IDE used to compile against. The release artifact is built against the oldest supported
@@ -116,6 +116,10 @@ intellijPlatform {
 
         changeNotes = """
             <ul>
+              <li>1.0.1: custom filename associations for KTX textures. Users can associate additional
+              filename patterns with the <em>KTX Texture</em> file type in Settings | Editor | File
+              Types; the viewer, Ctrl+D comparison and VCS diffs now honour those custom associations
+              while the plugin stays read-only.</li>
               <li>1.0.0: subtract comparison mode. Toggle <em>Subtract comparison</em> in the comparison
               tab (and in the VCS diff tool) to compare two textures in one viewport, switching between
               the left texture, the subtraction overlay in UV coordinates and the right texture;
