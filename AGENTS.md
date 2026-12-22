@@ -9,7 +9,7 @@ build, change and ship the plugin without breaking it.
 IntelliJ IDEA plugin **KTX Viewer** (`org.cprime.ktxviewer`, group `org.cprime`): a read-only
 viewer for Khronos texture containers — `.ktx` (KTX1) and `.ktx2` (KTX2) — that decodes ASTC,
 Basis Universal UASTC, ETC1/ETC2 and uncompressed payloads to RGBA in pure Kotlin/Java. One
-artifact serves IntelliJ IDEA 2025.2+ (`since-build=252`), i.e. 2025.2 through 2026.3 and newer.
+artifact serves IntelliJ IDEA 2025.1+ (`since-build=251`), i.e. 2025.1 through 2026.3 and newer.
 
 ## Non-negotiable constraints
 
@@ -17,13 +17,14 @@ artifact serves IntelliJ IDEA 2025.2+ (`since-build=252`), i.e. 2025.2 through 2
 - **No internal platform API.** `verifyPlugin` fails on `INTERNAL_API_USAGES` and the
   Marketplace review rejects such builds.
 - Do not rename the plugin id, the `org.cprime.ktxviewer` package or the vendor metadata.
-- Releases must stay compatible with **build 252**: compile against the 2025.2 IDE.
-- **Bytecode target is Java 21, never 25.** 2025.2–2026.1 run on JBR 21; Java 25 classes fail
+- Releases must stay compatible with **build 251**: compile against the 2025.1 IDE.
+- **Bytecode target is Java 21, never 25.** 2025.1–2026.1 run on JBR 21; Java 25 classes fail
   there with `UnsupportedClassVersionError` before any plugin code runs. JDK 25 is only the
-  compiler (`jvmToolchain(25)` + `jvmTarget = JVM_21`). Do not drop 2025.2 from the Verifier
-  matrix.
-- **Kotlin API level is pinned to 2.1** (`apiVersion`/`languageVersion`): 2025.2 bundles
-  stdlib 2.1.20 and the stdlib is not packaged with the plugin.
+  compiler (`jvmToolchain(25)` + `jvmTarget = JVM_21`). Do not drop 2025.1 or 2025.2 from the
+  Verifier matrix.
+- **Kotlin API level is pinned to 2.1** (`apiVersion`/`languageVersion`): 2025.1+ bundles
+  stdlib 2.1.x (2.1.10 in 2025.1, 2.1.21 in 2025.2) and the stdlib is not packaged with the
+  plugin.
 - Decoders must keep **integer arithmetic end to end**. They are ports of reference decoders
   (see [THIRD-PARTY.md](THIRD-PARTY.md)); any "simplification" that changes rounding will break
   the pixel-exact comparison against the reference output.
@@ -40,7 +41,7 @@ artifact serves IntelliJ IDEA 2025.2+ (`since-build=252`), i.e. 2025.2 through 2
 - JDK 25 (`jvmToolchain(25)`) compiling to Java 21 bytecode; Gradle wrapper 9.4.1;
   IntelliJ Platform Gradle Plugin 2.20.1; Kotlin 2.4.21 (language/API 2.1);
   `io.airlift:aircompressor:2.0.3`.
-- By default the build targets the **downloaded 2025.2** (build 252) distribution, so the
+- By default the build targets the **downloaded 2025.1** (build 251) distribution, so the
   artifact is binary compatible with every supported IDE. `-PtargetIde=local` switches to the
   locally installed IDE behind `-PidePath` (default
   `D:/Program Files/JetBrains/Toolbox2/IntelliJ IDEA Community Edition`) for the dev loop.
@@ -56,15 +57,15 @@ artifact serves IntelliJ IDEA 2025.2+ (`since-build=252`), i.e. 2025.2 through 2
 | All tests | `.\gradlew.bat test` |
 | One test | `.\gradlew.bat test --tests "org.cprime.ktxviewer.decode.SyntheticTextureTest"` |
 | Real-asset PSNR check | `.\gradlew.bat test --tests "*SampleOracleTest" "-Dktx.samples=E:/path/to/textures"` |
-| Release build (2025.2, default) | `.\gradlew.bat clean build buildPlugin` |
+| Release build (2025.1, default) | `.\gradlew.bat clean build buildPlugin` |
 | Dev build against the local IDE | `.\gradlew.bat -PtargetIde=local buildPlugin` |
-| Plugin Verifier (2025.2, 2026.2, 2026.3) | `.\gradlew.bat verifyPlugin` |
+| Plugin Verifier (2025.1, 2025.2, 2026.2, 2026.3) | `.\gradlew.bat verifyPlugin` |
 | Metadata/structure checks | `.\gradlew.bat verifyPluginStructure verifyPluginProjectConfiguration` |
 | Sandbox with a texture | `.\gradlew.bat runIde -Psample=path/to/texture.ktx2` |
 
 Quote paths in PowerShell: `-Dktx.samples=...` and `-Dktx.file=...` must be quoted as a whole
-argument, otherwise PowerShell splits the argument at `=`. The first build against 2025.2
-downloads that distribution (~1.3 GB); the Verifier downloads 2026.2 and 2026.3 as well.
+argument, otherwise PowerShell splits the argument at `=`. The first build against 2025.1
+downloads that distribution (~1.1 GB); the Verifier downloads 2025.2, 2026.2 and 2026.3 as well.
 Artifact: `build/distributions/ktx-viewer-<version>.zip`.
 
 ## Source map
@@ -208,7 +209,7 @@ KtxViewerBundle (messages + _ru bundle)
 
 ## Version and metadata
 
-`version = "0.1.0"` in `build.gradle.kts` is the **only** place with the version. Everything
+`version = "1.1.0"` in `build.gradle.kts` is the **only** place with the version. Everything
 else derives from it:
 
 - `patchPluginXml` injects `<version>`, `<description>`, `<change-notes>`, vendor and
@@ -315,8 +316,8 @@ it), and leave `plugin.xml` alone.
 Only when explicitly asked to release:
 
 1. Bump `version`, write `changeNotes` in `build.gradle.kts`.
-2. Release build against 2025.2 (the default command); tests must be green.
-3. `verifyPlugin` against 2025.2, 2026.2 and 2026.3 (configured in `pluginVerification`).
+2. Release build against 2025.1 (the default command); tests must be green.
+3. `verifyPlugin` against 2025.1, 2025.2, 2026.2 and 2026.3 (configured in `pluginVerification`).
    Requirements: **Compatible, 0 internal API usages, 0 deprecated API usages**.
 4. `git tag -a v<version>` and
    `gh release create v<version> "build/distributions/ktx-viewer-<version>.zip" --title ... --notes-file ...`.
@@ -329,8 +330,9 @@ Only when explicitly asked to release:
 - `buildSearchableOptions` is disabled on purpose; do not re-enable it.
 - `kotlin.stdlib.default.dependency=false` — the Kotlin stdlib ships with the platform; never
   bundle a second copy. `buildPlugin` must keep aircompressor in `lib/` and nothing else.
-- `idea-version since-build="252"` is set explicitly. Removing it would default to the major of
-  the build IDE (263 when building against 2026.3) and silently drop every older IDE.
+- `idea-version since-build="251"` is set explicitly (minimum supported IDE: 2025.1). Removing
+  it would default to the major of the build IDE (263 when building against 2026.3) and
+  silently drop every older IDE.
 - Kotlin warns that language version 2.1 is deprecated; that warning is expected and can only be
   removed by raising the minimum IDE.
 - The configuration cache is disabled for the platform plugin; do not enable it blindly.
@@ -374,8 +376,10 @@ Only when explicitly asked to release:
   tab. The tab is ephemeral: it is not restored after an IDE restart, and every Ctrl+D opens
   a new tab (duplicates are not searched for).
 - Do not add `FileEditorProvider.readState/writeState` to `KtxDiffFileEditorProvider`: the old
-  `readState` overload is deprecated in 263 and there is no 252-compatible replacement; state
-  transfer (split/opposite tab group) goes through `KtxDiffFileEditor.getState` caching into
+  `readState` overload is deprecated in 263, and there is no single replacement that compiles
+  across the whole supported range (251 through 263+) — the same reason the navigation path uses
+  `OpenFileDescriptor`; state transfer (split/opposite tab group) goes through
+  `KtxDiffFileEditor.getState` caching into
   `KtxDiffVirtualFile.lastState`, read by the editor constructor (and kept fresh by the panel's
   `onStateChanged` callback for `openInRightSplit`/New Window). New comparisons default to
   `syncViews = true`; a restored/cached state keeps the stored value (false stays false). The
@@ -433,12 +437,12 @@ Only when explicitly asked to release:
   `KtxColorSwatchButtonTest.testTooltipDoublesAsAccessibleName`, and `KtxDiffToolTest` only pins
   the swatch being hidden in NORMAL. Do not "align" the swatch or radios to the convention, that
   breaks the a11y names.
-- `AllIcons.Diff.Compare` and `AllIcons.Actions.ShowDiff` do not exist in the 2025.2 (252)
+- `AllIcons.Diff.Compare` and `AllIcons.Actions.ShowDiff` do not exist in the 2025.1 (251)
   platform API, so the Sync views toggle uses `AllIcons.Diff.ArrowLeftRight` (Single view uses
   `AllIcons.Actions.Back`) and the Subtract comparison toggle uses `AllIcons.Actions.Diff`; the
   stage radio group uses `AllIcons.General.ArrowLeft`, `AllIcons.Actions.Diff` and
-  `AllIcons.General.ArrowRight` (all present in 252, verified with javap against
-  app-client.jar). Compiling against 252 catches any icon that ships only in newer IDEs.
+  `AllIcons.General.ArrowRight` (all present in 251 and 252, verified with javap against
+  app-client.jar). Compiling against 251 catches any icon that ships only in newer IDEs.
 - In SUBTRACT the hidden side stays in the `JBSplitter` and is toggled with `isVisible` plus
   `revalidate`/`repaint`: the visible child gets all the space and the splitter keeps its
   proportion, while both canvases stay alive with bounds. This is the supported SUBTRACT path;
@@ -471,14 +475,18 @@ Only when explicitly asked to release:
   `JBPopupFactory.createComponentPopupBuilder`), not `ColorChooserService` (used by the earlier
   implementation) and not the deprecated `com.intellij.ui.ColorChooser`. The header lives in the
   popup content (`BorderLayout.NORTH`, title WEST, close button EAST — `AllIcons.General.Close`,
-  there is no `AllIcons.General.Cross` in 252 — with tooltip and accessible name
-  `compare.matchColor.close`); the builder's `setTitle` is not used, so there is no second
+  with tooltip and accessible name `compare.matchColor.close`); `AllIcons.General.Cross` does
+  not exist in 252, and the general rule applies: an API may be used only once its presence in
+  the minimum supported build (251) is confirmed (e.g. with `javap` against its
+  `app-client.jar`); the builder's `setTitle` is not used, so there is no second
   platform title strip. The close button calls `onClose` (wired to `JBPopup.cancel()`), while
   Escape and an outside click still close the popup as well. `createPopup` shows the popup with
   `show(RelativePoint(anchor, Point(0, anchor.height)))`, anchored below the swatch at its
   bottom-left corner (the platform clamps X to the screen); `show(Component)` was the cause of
-  the popup landing in a screen corner (sentinel -1,-1 coordinates), and `JBPopup` in 252 has
-  neither `show(Point)` nor `showInBestPositionFor(Component)`. Every slider change calls
+  the popup landing in a screen corner (sentinel -1,-1 coordinates); `JBPopup` in 252 has
+  neither `show(Point)` nor `showInBestPositionFor(Component)`, and these methods cannot be used
+  until their presence in the minimum supported build (251) is confirmed (e.g. with `javap`
+  against its `app-client.jar`). Every slider change calls
   `setMatchColor(argb)` with the full ARGB packed explicitly as `(a << 24) | (r << 16) | (g << 8) | b`
   and passes it through without relying on implicit conversions; alpha is mandatory for the
   swatch and the overlay. The swatch and overlay preview live through the coalescing overlay

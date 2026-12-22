@@ -125,8 +125,8 @@ internal class KtxCompareFilesAction(
             diffFile.putUserData(FileEditorProvider.KEY, KtxDiffFileEditorProvider())
         }
         // FileEditorManager.openFile is deprecated since 263 and its replacement requestOpenFile
-        // is not signature-compatible with 252; navigation through OpenFileDescriptor is the
-        // stable non-deprecated way to open the file and focus its editor across 252-263.
+        // is not signature-compatible with 251+; navigation through OpenFileDescriptor is the
+        // stable non-deprecated way to open the file and focus its editor across 251-263.
         OpenFileDescriptor(project, diffFile).navigate(true)
         return diffFile
     }

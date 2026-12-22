@@ -4,7 +4,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-Plugin for IntelliJ IDEA **2025.2+ (build 252)**: opens Khronos texture containers —
+Plugin for IntelliJ IDEA **2025.1+ (build 251)**: opens Khronos texture containers —
 **KTX1** (`.ktx`) and **KTX2** (`.ktx2`) — decodes the compressed payload and shows it
 as an image, with mip/layer/face navigation, channel isolation, pixel readout, metadata,
 PNG export and side-by-side comparison of two textures with UV-synced pan and zoom.
@@ -28,7 +28,7 @@ under **Settings → Editor → File Types**.
 2. **Settings → Plugins → ⚙ → Install Plugin from Disk…** → select the archive.
 3. Restart the IDE.
 
-The same archive works on IntelliJ IDEA 2025.2 through 2026.3 and newer.
+The same archive works on IntelliJ IDEA 2025.1 through 2026.3 and newer.
 
 ### If a texture does not open
 
@@ -196,16 +196,16 @@ Non-KTX diffs are unaffected: the built-in binary diff stays available for them.
 
 ## Build and installation
 
-Requires IntelliJ IDEA **2025.2+ (build 252)**. The artifact is compiled against
-2025.2, so one archive runs on 2025.2 through 2026.3 and newer. Compilation needs
-JDK 25, but the bytecode is deliberately **Java 21**: 2025.2–2026.1 run on JBR 21 and
+Requires IntelliJ IDEA **2025.1+ (build 251)**. The artifact is compiled against
+2025.1, so one archive runs on 2025.1 through 2026.3 and newer. Compilation needs
+JDK 25, but the bytecode is deliberately **Java 21**: 2025.1–2026.1 run on JBR 21 and
 cannot load Java 25 classes.
 
-The IntelliJ Platform Gradle Plugin downloads the 2025.2 IDE on the first build
-(~1.3 GB), no manual IDE installation is needed.
+The IntelliJ Platform Gradle Plugin downloads the 2025.1 IDE on the first build
+(~1.1 GB), no manual IDE installation is needed.
 
 ```bash
-# release build: compiles against 2025.2, the minimum supported version
+# release build: compiles against 2025.1, the minimum supported version
 gradlew clean build buildPlugin
 
 # day-to-day development against the locally installed IDE instead
@@ -221,7 +221,7 @@ Local installation without a dialog (the IDE must be closed):
 
 ```powershell
 .\install-plugin.ps1                                    # newest local IDE (2026.3)
-.\install-plugin.ps1 -IdeConfigName IntelliJIdea2025.2  # 2025.2
+.\install-plugin.ps1 -IdeConfigName IntelliJIdea2025.1  # 2025.1
 .\install-plugin.ps1 -IdeConfigName IntelliJIdea2026.2  # 2026.2
 ```
 

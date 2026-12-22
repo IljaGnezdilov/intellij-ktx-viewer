@@ -12,18 +12,18 @@ plugins {
 }
 
 group = "org.cprime"
-version = "1.0.1"
+version = "1.1.0"
 
 /**
  * IDE used to compile against. The release artifact is built against the oldest supported
- * IDE (2025.2, build 252) so that one jar works on 2025.2 through 2026.3 and newer:
+ * IDE (2025.1, build 251) so that one jar works on 2025.1 through 2026.3 and newer:
  *
  *   gradlew clean build buildPlugin
  *
  * Use `-PtargetIde=local` to compile against the locally installed IDE instead; that build is
  * for the development loop only and must never be published.
  */
-val targetIde: String = providers.gradleProperty("targetIde").getOrElse("2025.2")
+val targetIde: String = providers.gradleProperty("targetIde").getOrElse("2025.1")
 
 /**
  * IntelliJ IDEA Community is not published for 2025.3 and newer; those releases ship as the
@@ -73,7 +73,7 @@ dependencies {
 }
 
 kotlin {
-    // JDK 25 compiles the code; the class files must stay at 21. IntelliJ 2025.2-2026.1 run on
+    // JDK 25 compiles the code; the class files must stay at 21. IntelliJ 2025.1-2026.1 run on
     // JBR 21, so a 25 target would fail there with UnsupportedClassVersionError.
     jvmToolchain(25)
 }
@@ -108,7 +108,7 @@ intellijPlatform {
               Project view), the same view for KTX versions in VCS diffs (Git Log, Commit tool
               window), and a subtract comparison mode with a threshold and match colour overlay</li>
             </ul>
-            <p>Requires IntelliJ IDEA 2025.2 or newer. The plugin only reads textures and never
+            <p>Requires IntelliJ IDEA 2025.1 or newer. The plugin only reads textures and never
             modifies them. Source code and issue tracker:
             <a href="https://github.com/IljaGnezdilov/intellij-ktx-viewer">GitHub</a>.
             Licensed under MIT.</p>
@@ -116,6 +116,8 @@ intellijPlatform {
 
         changeNotes = """
             <ul>
+              <li>1.1.0: now supports IntelliJ IDEA 2025.1 (build 251) as the minimum supported
+              version; the same plugin artifact works on 2025.1 through 2026.3 and newer.</li>
               <li>1.0.1: custom filename associations for KTX textures. Users can associate additional
               filename patterns with the <em>KTX Texture</em> file type in Settings | Editor | File
               Types; the viewer, Ctrl+D comparison and VCS diffs now honour those custom associations
@@ -152,7 +154,7 @@ intellijPlatform {
         }
 
         ideaVersion {
-            sinceBuild = "252"
+            sinceBuild = "251"
         }
     }
 
@@ -163,6 +165,7 @@ intellijPlatform {
 
     pluginVerification {
         ides {
+            create(IntelliJPlatformType.IntellijIdeaCommunity, "2025.1")
             create(IntelliJPlatformType.IntellijIdeaCommunity, "2025.2")
             create(IntelliJPlatformType.IntellijIdea, "2026.2")
             create(IntelliJPlatformType.IntellijIdea, "2026.3")
@@ -218,7 +221,8 @@ tasks {
         compilerOptions {
             freeCompilerArgs.add("-Xjsr305=strict")
             jvmTarget.set(JvmTarget.JVM_21)
-            // 2025.2 bundles Kotlin stdlib 2.1.20 and the stdlib is not packaged with the plugin.
+            // 2025.1+ bundles Kotlin stdlib (2.1.10 in 2025.1, 2.1.21 in 2025.2) and the stdlib is
+            // not packaged with the plugin.
             languageVersion.set(KotlinVersion.KOTLIN_2_1)
             apiVersion.set(KotlinVersion.KOTLIN_2_1)
         }

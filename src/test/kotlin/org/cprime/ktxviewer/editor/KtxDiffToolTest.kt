@@ -159,7 +159,7 @@ class KtxDiffToolTest : BasePlatformTestCase() {
 
     fun testCanShowRejectsNonKtxFileWithoutExtension() {
         // A FileContent whose name has no dot has a null extension (platform type, not @Nullable in
-        // 252): the extension check must not throw and must reject the non-KTX side.
+        // 251+): the extension check must not throw and must reject the non-KTX side.
         val tool = KtxDiffTool()
         val context = contextFor(project)
         val ktx = DiffContentFactory.getInstance()

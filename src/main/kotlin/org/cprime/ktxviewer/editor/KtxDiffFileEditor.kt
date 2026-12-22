@@ -58,7 +58,7 @@ internal class KtxDiffFileEditor(
                 manager.closeFile(diffFile)
                 // Same non-deprecated navigation path as KtxCompareFilesAction.openTextureCompare:
                 // FileEditorManager.openFile is deprecated since 263, its replacement has an
-                // incompatible signature in 252, so OpenFileDescriptor is the stable API.
+                // incompatible signature in 251+, so OpenFileDescriptor is the stable API.
                 OpenFileDescriptor(project, diffFile.left).navigate(true)
             }
         }

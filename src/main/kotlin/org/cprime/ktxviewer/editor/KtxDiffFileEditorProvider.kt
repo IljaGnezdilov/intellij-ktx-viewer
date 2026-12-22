@@ -16,7 +16,7 @@ import com.intellij.openapi.vfs.VirtualFile
  * [FileEditor.getState]/[FileEditor.setState] and [KtxDiffFileEditor] caches it in
  * [KtxDiffVirtualFile.lastState], so split/move of the tab preserves the selection. The provider
  * has no state callbacks on purpose: `FileEditorProvider.readState(Element, Project, VirtualFile)`
- * is deprecated since 263 and there is no compatible replacement in 252. The tab is ephemeral: the
+ * is deprecated since 263 and there is no compatible replacement in 251+. The tab is ephemeral: the
  * `mock://` light file is not resolvable after an IDE restart.
  */
 class KtxDiffFileEditorProvider : FileEditorProvider, DumbAware {
